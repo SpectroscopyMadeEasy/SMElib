@@ -11,6 +11,16 @@
   Jess Kocher (#41).
 - Return an error instead of silently omitting opacity or crashing when the
   Fe I or NH continuous-opacity table cannot be opened or completely read.
+- Correct the atomic weight of Yb in the `AMASS` table from 170.040 to 173.040
+  (IUPAC 2001: 173.04). Default results change for Yb lines: their thermal
+  Doppler width was 0.88% too large. For Yb II 3694 A and Yb I 3988 A in the
+  solar model of the tests, with 1 km/s microturbulence, the line FWHM
+  decreases by at most 0.29%, the equivalent width by at most 0.21%, and the
+  normalized flux changes by at most 0.0052 (without microturbulence: 0.9%,
+  0.56% and 0.012). These maxima are over a range of 5 dex in log gf.
+- Correct the atomic weight of Pa in the `AMASS` table from 230.040 to 231.036
+  (CIAAW: 231.03588). The thermal Doppler width of Pa lines was 0.22% too
+  large.
 
 ## [v6.13.23] - 2026-11-26
 
