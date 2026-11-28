@@ -18,6 +18,9 @@
   decreases by at most 0.29%, the equivalent width by at most 0.21%, and the
   normalized flux changes by at most 0.0052 (without microturbulence: 0.9%,
   0.56% and 0.012). These maxima are over a range of 5 dex in log gf.
+- Correct the atomic weight of Pa in the `AMASS` table from 230.040 to 231.036
+  (CIAAW: 231.03588). The thermal Doppler width of Pa lines was 0.22% too
+  large.
 
 ## [v6.13.23] - 2026-11-26
 
