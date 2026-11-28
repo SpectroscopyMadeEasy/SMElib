@@ -542,6 +542,12 @@ class SME_DLL:
             Total source function
         csf : array
             Continuum source function
+
+        Notes
+        -----
+        The line data are prepared by ``Transf`` or ``ALMAXRange``. Before that,
+        or after one of their inputs changed, ``lop`` and ``tsf`` are NaN; run
+        one of the two to get them. The continuum outputs do not need this.
         """
         lop, cop, scr, tsf, csf = _smelib.GetLineOpacity(wave)
         return lop, cop, scr, tsf, csf

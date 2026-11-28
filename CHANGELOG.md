@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+- Line data are prepared only by `Transf` and `ALMAXRange`. Before that, or
+  after one of their inputs changed (line list, model, abundances, ionization,
+  departure coefficients, or a changed line-broadening or hydrogen-line
+  setting), `CentralDepth`, `Contribution_functions` and
+  `Transf(keep_lineop=1)` now return an error instead of succeeding with the
+  lines missing or out of date. `GetLineOpacity` still returns the continuum,
+  with NaN for the line opacity and the total source function. A new
+  wavelength range or `Opacity` call keeps the preparation. Spectra computed in
+  the normal order are unchanged.
+
 ## [v6.13.24] - 2026-11-28
 
 Bug fixes: the H- bound-free opacity near 1.63 um no longer reads past the end
