@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [v6.13.24] - 2026-11-28
+
+Bug fixes: the H- bound-free opacity near 1.63 um no longer reads past the end
+of its table, an unreadable Fe I or NH opacity table now returns an error, and
+the atomic weights of Yb and Pa are corrected. Compared with v6.13.23, results
+change in the 1630-1644 nm window (and close to its edges through the adaptive
+continuum grid) and for Yb and Pa lines.
+
 ### Fixed
 - `MAP1` no longer reads past the end of the H- bound-free table when
   interpolating in its last interval, 1630.00-1643.91 nm (16296-16435 A in
