@@ -1012,6 +1012,30 @@ static int almax_lineop_reuse_ready=0;
 static int almax_lineop_nlines=0, almax_lineop_nrhox=0;
 static double almax_lineop_accrt=0.;
 
+/* Line flags, validity ranges (MARK, Wlim) and strengths (LINEOP) are filled
+ * only by Transf (keep_lineop=0) and ALMAXRange.  Without that, or after one of
+ * their inputs changed, the lines are silently missing (InputModel allocates
+ * LINEOP as zeros) or belong to the earlier input.  Until it has been prepared
+ * again, CentralDepth, Contribution_functions and Transf(keep_lineop=1) refuse
+ * to run, and GetLineOpacity returns NaN for its line-dependent outputs.  A new
+ * wavelength range or Opacity call keeps it: Transf(keep_lineop=1) shares one
+ * preparation between spectral segments. */
+static int line_state_prepared=0;
+
+static void InvalidatePreparedLineState(void)
+{
+  line_state_prepared=0;
+}
+
+static int RejectUnpreparedLineState(const char *caller)
+{
+  if(line_state_prepared) return 0;
+  snprintf(result, 511,
+           "%s: line opacities are not prepared for the current input; "
+           "run Transf or ALMAXRange first", caller);
+  return 1;
+}
+
 static void InvalidateALMAXLineOpacityReuse(void)
 {
   almax_lineop_reuse_ready=0;
@@ -2177,7 +2201,11 @@ extern "C" char const * SME_DLL SetHydrogenProfileMode(int n, void *arg[])
     strncpy(result, "SetHydrogenProfileMode: mode must be 0 or 1", 511);
     return result;
   }
-  if(mode!=hydrogen_profile_mode) InvalidateALMAXLineOpacityReuse();
+  if(mode!=hydrogen_profile_mode)
+  {
+    InvalidateALMAXLineOpacityReuse();
+    InvalidatePreparedLineState();
+  }
   hydrogen_profile_mode = mode;
   hlinop_set_convolution_(&mode);
   return &OK_response;
@@ -2217,6 +2245,7 @@ extern "C" char const * SME_DLL SetHydrogenOccupation(int n, void *arg[])
   if(mode!=hydrogen_occupation_mode || scale!=hydrogen_neutral_scale)
   {
     InvalidateALMAXLineOpacityReuse();
+    InvalidatePreparedLineState();
     ClearContinuumOpacityGrid();
     flagCONTIN=0;
   }
@@ -2233,6 +2262,8 @@ extern "C" int SME_DLL GetHydrogenOccupationMode()
 
 extern "C" void hlinop_set_tb09_(const char *, int *, float *, float *, size_t);
 static int hydrogen_tb09_mode=0;
+static float hydrogen_tb09_dlo=0.f, hydrogen_tb09_dhi=0.f;
+static char hydrogen_tb09_path[600]="";
 
 static int tb09_single_integer_line(FILE *f)
 {
@@ -2317,8 +2348,15 @@ extern "C" char const * SME_DLL SetHydrogenTB09(int n, void *arg[])
     fclose(test);
   }
   InvalidateALMAXLineOpacityReuse();
-  hydrogen_tb09_mode = mode;
   flo = (float)dlo; fhi = (float)dhi;
+  /* the window and the table matter only while the blending is on */
+  if(mode!=hydrogen_tb09_mode ||
+     (mode==1 && (flo!=hydrogen_tb09_dlo || fhi!=hydrogen_tb09_dhi ||
+                  strcmp(path, hydrogen_tb09_path))))
+    InvalidatePreparedLineState();
+  hydrogen_tb09_mode = mode;
+  hydrogen_tb09_dlo = flo; hydrogen_tb09_dhi = fhi;
+  snprintf(hydrogen_tb09_path, sizeof(hydrogen_tb09_path), "%s", path);
   hlinop_set_tb09_(path, &mode, &flo, &fhi, strlen(path));
   return &OK_response;
 }
@@ -2363,6 +2401,7 @@ extern "C" char const * SME_DLL SetWavelengthMedium(int n, void *arg[])
   if(mode!=wavelength_medium)
   {
     InvalidateALMAXLineOpacityReuse();
+    InvalidatePreparedLineState();
     ClearContinuumOpacityGrid();
     flagCONTIN=0;
   }
@@ -2449,6 +2488,7 @@ extern "C" char const * SME_DLL SetVWscale(int n, void *arg[])    /* Set van der
 {
   if(n<1) {strncpy(result, "Not enough arguments", 511); return result;}
   InvalidateALMAXLineOpacityReuse();
+  if(fabs(*(double *)arg[0])!=VW_scale) InvalidatePreparedLineState();
   VW_scale=*(double *)arg[0]; VW_scale=fabs(VW_scale);
   return &OK_response;
 }
@@ -2456,6 +2496,7 @@ extern "C" char const * SME_DLL SetVWscale(int n, void *arg[])    /* Set van der
 extern "C" char const * SME_DLL SetH2broad(int n, void *arg[])    /* Set flag for H2 molecule */
 {
   InvalidateALMAXLineOpacityReuse();
+  if(!flagH2broad) InvalidatePreparedLineState();
   flagH2broad=1;
   return &OK_response;
 }
@@ -2463,6 +2504,7 @@ extern "C" char const * SME_DLL SetH2broad(int n, void *arg[])    /* Set flag fo
 extern "C" char const * SME_DLL ClearH2broad(int n, void *arg[])    /* Clear flag for H2 molecule */
 {
   InvalidateALMAXLineOpacityReuse();
+  if(flagH2broad) InvalidatePreparedLineState();
   flagH2broad=0;
   return &OK_response;
 }
@@ -2822,6 +2864,7 @@ extern "C" char const * SME_DLL InputLineList(int n, void *arg[]) /* Read in lin
 */
   if(n<2) {strncpy(result, "Not enough arguments", 511); return result;}
   InvalidateALMAXLineOpacityReuse();
+  InvalidatePreparedLineState();
   FreePrecomputedLineInfo();
   if(flagLINELIST)
   {
@@ -3094,6 +3137,7 @@ extern "C" char const * SME_DLL UpdateLineList(int n, void *arg[]) /* Change lin
   NUPDTE=*(short *)arg[0];
   if(NUPDTE<1) return &OK_response;
   InvalidateALMAXLineOpacityReuse();
+  InvalidatePreparedLineState();
 
   a0=(IDL_STRING *)arg[1];     /* Setup pointers for species        */
   a1=(double *)arg[2];         /* Setup pointers to line parameters */
@@ -3184,6 +3228,7 @@ extern "C" char const * SME_DLL InputModel(int n, void *arg[]) /* Read in model 
 
   if(n<12) {strncpy(result, "Not enough arguments", 511); return result;}
   InvalidateALMAXLineOpacityReuse();
+  InvalidatePreparedLineState();
   ClearContinuumOpacityGrid();
   hlinop_clear_cache_(); /* hydrogen-line profile caches hold one model */
 
@@ -3368,6 +3413,7 @@ extern "C" char const * SME_DLL InputDepartureCoefficients(int n, void *arg[])
   }
   flagNLTE[line]=1;
   InvalidateALMAXLineOpacityReuse();
+  InvalidatePreparedLineState();
 
   return &OK_response;
 }
@@ -3459,6 +3505,7 @@ extern "C" char const * SME_DLL ResetDepartureCoefficients(int n, void *arg[]) /
   if(!initNLTE) return &OK_response;
 
   InvalidateALMAXLineOpacityReuse();
+  InvalidatePreparedLineState();
 
   for(line=0; line<allocated_NLTE_lines; line++)
   {
@@ -3483,6 +3530,7 @@ extern "C" char const * SME_DLL InputAbund(int n, void *arg[]) /* Read in abunda
 
   if(n<1) {strncpy(result, "Not enough arguments", 511); return result;}
   InvalidateALMAXLineOpacityReuse();
+  InvalidatePreparedLineState();
   ClearContinuumOpacityGrid();
   a=(double *)arg[0];
   for(i=1; i<MAX_ELEM; i++)
@@ -7476,6 +7524,7 @@ extern "C" char const * SME_DLL Ionization(int n, void *arg[])
   if(!flagABUND) {strncpy(result, "Abundances not set", 511); return result;}
   if(!flagLINELIST) {strncpy(result, "No line list set yet", 511); return result;}
   InvalidateALMAXLineOpacityReuse();
+  InvalidatePreparedLineState();
   ClearContinuumOpacityGrid();
   if(SPLIST!=NULL) FREE(SPLIST);
 
@@ -8240,6 +8289,7 @@ extern "C" char const * SME_DLL Transf(int n, void *arg[])
 
 /* Initialize flags prepare central line opacities and the Voigt function parameters */
 
+    InvalidatePreparedLineState();
     for(line=0;line<NLINES;line++)
     {
       if(use_precomputed_lineinfo)
@@ -8328,7 +8378,9 @@ extern "C" char const * SME_DLL Transf(int n, void *arg[])
 //    }
     if(TimingIsActive()) timing_stats.setup_sec+=TimingNowSec()-t_setup0;
     transf_line_state_is_precomputed=use_precomputed_lineinfo;
+    line_state_prepared=1;
   }
+  else if(RejectUnpreparedLineState("Transf with keep_lineop")) return result;
 
   BuildActiveLineIndex();
   TimingUpdateLineSelectionStats(NWL, WL);
@@ -8586,6 +8638,7 @@ extern "C" char const * SME_DLL ALMAXRange(int n, void *arg[]) /* Compute ALMAX 
     return result;
   }
 
+  InvalidatePreparedLineState();
   AutoIonization();
 
   ncopy=min(nlines, NLINES);
@@ -8651,6 +8704,7 @@ extern "C" char const * SME_DLL ALMAXRange(int n, void *arg[]) /* Compute ALMAX 
   almax_lineop_nrhox=NRHOX;
   almax_lineop_accrt=EPS1;
   almax_lineop_reuse_ready=1;
+  line_state_prepared=1;
 
   FinalizeHlinopWarnings();
   return &OK_response;
@@ -8709,6 +8763,8 @@ extern "C" char const * SME_DLL CentralDepth(int n, void *arg[])
     strncpy(result, "No memory has been allocated for storing line opacities", 511);
     return result;
   }
+
+  if(RejectUnpreparedLineState("CentralDepth")) return result;
 
 /* Get the arguments */
 
@@ -10293,6 +10349,8 @@ extern "C" char const * SME_DLL Contribution_functions(int n, void *arg[])
     return result;
   }
 
+  if(RejectUnpreparedLineState("Contribution_functions")) return result;
+
 /* Get the arguments */
 
   if(n<8)
@@ -10792,6 +10850,9 @@ extern "C" char const * SME_DLL GetLineOpacity(int n, void *arg[]) /* Returns sp
     a4[i]=SRC[i];
     a5[i]=(continuum_scattering_source_mode && MOTYPE_orig==3)?SRC_CONT_GEOM[i]:SRC_CONT[i];
   }
+  /* This function also serves the continuum, which needs no line data.  So it
+   * does not refuse; the two line-dependent outputs are NaN instead. */
+  if(!line_state_prepared) for(i=0; i<nrhox; i++) a1[i]=a4[i]=NAN;
 
   FREE(XK);
   FREE(XC);
