@@ -19,6 +19,22 @@
   with NaN for the line opacity and the total source function. A new
   wavelength range or `Opacity` call keeps the preparation. Spectra computed in
   the normal order are unchanged.
+- `UpdateLineList` now updates the form of the van der Waals parameter along
+  with its value. A line whose `gamvw` changed between a packed ABO value
+  (> 10) and a log damping constant or 0 kept the old form: a new ABO value was
+  used as a damping constant, which removed the line from the spectrum, and a
+  line that had an ABO value lost its van der Waals broadening. `InputLineList`
+  and updates that keep the form give the same results as before.
+- `UpdateLineList` and `UpdateLineList32` check all replacements before they
+  change any line. A rejected update leaves the line list and the prepared line
+  data as they were; it used to keep the replacements made before the bad one.
+- `UpdateLineList` and `UpdateLineList32` now return an error if the central
+  wavelengths would not be in ascending order after the update, as
+  `InputLineList` does. They used to accept this, and the adaptive wavelength
+  grid could then drop other lines from the spectrum without a message.
+  Behaviour change: a calculation on a fixed wavelength grid, which did not
+  depend on the order, now gets the error too. Load such a list again, sorted,
+  with `InputLineList`.
 
 ## [v6.13.24] - 2026-11-28
 

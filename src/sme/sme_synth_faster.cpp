@@ -3137,11 +3137,12 @@ static char const *ReplaceLines(int n, void *arg[])
     strncpy(result, "Line list was not set. Cannot update.", 511);
     return result;
   }
-  FreePrecomputedLineInfo();
   NUPDTE=*(UPDINT *)arg[0];
-  if(NUPDTE<1) return &OK_response;
-  InvalidateALMAXLineOpacityReuse();
-  InvalidatePreparedLineState();
+  if(NUPDTE<1)
+  {
+    FreePrecomputedLineInfo();
+    return &OK_response;
+  }
 
   a0=(IDL_STRING *)arg[1];     /* Setup pointers for species        */
   a1=(double *)arg[2];         /* Setup pointers to line parameters */
@@ -3153,6 +3154,11 @@ static char const *ReplaceLines(int n, void *arg[])
   a7=a6+NUPDTE;
   a8=a7+NUPDTE;
   INDEX=(UPDINT *)arg[3];
+
+/* Check all replacements before changing anything, so that a rejected update
+   leaves the line list and the prepared line data as they were */
+
+  std::vector<double> new_wlcent(WLCENT, WLCENT+NLINES);
   for(LINE=0; LINE<NUPDTE; LINE++)
   {
     double WW, EXC;
@@ -3185,8 +3191,31 @@ static char const *ReplaceLines(int n, void *arg[])
                                                log10(GF[i]));
       return ERRMES;
     }
+    new_wlcent[i]=WW; /* If a line is replaced twice, the last one counts */
+  }
 
-    WLCENT[i]=WW;
+/* As for InputLineList, central wavelengths must not decrease. This applies to
+   the list after all replacements, not after each one. */
+
+  for(LINE=0; LINE<NLINES-1; LINE++)
+  {
+    if(new_wlcent[LINE]>new_wlcent[LINE+1])
+    {
+      strncpy(result, "Line list would not be sorted in wavelength ascending order "
+                      "after the update", 511);
+      return result;
+    }
+  }
+
+  FreePrecomputedLineInfo();
+  InvalidateALMAXLineOpacityReuse();
+  InvalidatePreparedLineState();
+
+  for(LINE=0; LINE<NUPDTE; LINE++)
+  {
+    int i=INDEX[LINE];
+
+    WLCENT[i]=a3[LINE];
     GFLOG    =a5[LINE];
     GAMRAD[i]=a6[LINE];
     GAMQST[i]=a7[LINE];
@@ -3199,6 +3228,7 @@ static char const *ReplaceLines(int n, void *arg[])
       if(GAMQST[i]<0.) GAMQST[i]=pow10(GAMQST[i]);
       GSLG10=0.;
       if(GAMQST[i]>0.) GSLG10=log10(GAMQST[i]);
+      ANSTEE[i]=(GAMVW[i]>10.)?1:0; /* Packed ABO value, as in InputLineList */
       if(GAMVW[i] <0.) GAMVW[i]=pow10(GAMVW[i]);
       GWLG10=0.;
       if(GAMVW[i] >0.) GWLG10=log10(GAMVW[i]);
