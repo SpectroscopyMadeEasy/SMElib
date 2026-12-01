@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+- `UpdateLineList32`, which is `UpdateLineList` with a 32-bit number of lines
+  and 32-bit line indices. `UpdateLineList` takes them as 16-bit integers, so
+  it can only reach line indices 0-32767, at most 32767 lines at a time. It is
+  unchanged for existing callers. The corresponding PySME change makes PySME
+  call `UpdateLineList32`.
+
 ### Fixed
 - Line data are prepared only by `Transf` and `ALMAXRange`. Before that, or
   after one of their inputs changed (line list, model, abundances, ionization,
