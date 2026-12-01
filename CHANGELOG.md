@@ -10,6 +10,11 @@
   call `UpdateLineList32`.
 
 ### Fixed
+- The first ionization energy of Nb is 6.759 eV (NIST: 6.75885 eV); it was
+  6.879 eV. At 5000 K the Nb I partition function changes by about 2 % and
+  Nb II/Nb I by a factor of 1.3. For a given Nb I line strength the abundance
+  rises by roughly 0.1-0.15 dex for 4500-6500 K; Nb II lines are barely
+  affected.
 - Line data are prepared only by `Transf` and `ALMAXRange`. Before that, or
   after one of their inputs changed (line list, model, abundances, ionization,
   departure coefficients, or a changed line-broadening or hydrogen-line
