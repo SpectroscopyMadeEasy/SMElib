@@ -9,6 +9,9 @@
 #include <time.h>
 #include <algorithm>
 #include <map>
+#include <limits.h>
+#include <new>
+#include <stdint.h>
 #include <set>
 #include <string>
 #include <utility>
@@ -176,6 +179,23 @@ double *WLCENT=NULL, *EXCIT=NULL, *GF=NULL,
        *Wlim_left=NULL, *Wlim_right=NULL, VW_scale;
 char *SPLIST=NULL, *spname=NULL;
 int *SPINDEX=NULL;
+// These native copies belong to one line-list generation. Static vectors also
+// release their allocations when the library is unloaded.
+struct Isotopologue
+{
+  double scale, B, mass;
+};
+static std::vector<int> LINE_ISO;
+static std::vector<Isotopologue> isotope_table;
+static uint64_t isotope_generation=0;
+
+static void ClearIsotopologues()
+{
+  std::vector<int>().swap(LINE_ISO);
+  std::vector<Isotopologue>().swap(isotope_table);
+  ++isotope_generation;
+}
+
 char PATH[512];
 int PATHLEN=0, change_byte_order=0;
 
@@ -1001,6 +1021,10 @@ unsigned char *pre_strong=NULL;
 int *active_idx=NULL, n_active_idx=0, active_idx_valid=0;
 static const std::vector<int> *opmtrx_candidate_lines=NULL;
 static int transf_line_state_is_precomputed=0;
+// Test diagnostic provenance. A replaced mask can no longer identify which
+// lines were evaluated by the last masked preparation.
+enum DiagnosticPreparation { FullPreparation, MaskedPreparation, ReplacedMask };
+static DiagnosticPreparation diagnostic_preparation=FullPreparation;
 
 /* ALMAXRange computes LINEOP/AVOIGT/VVOIGT for every line.  Preserve that
  * work for exactly one immediately following Transf call when no physical
@@ -1709,6 +1733,7 @@ public:
 
 static void FreePrecomputedLineInfo(void)
 {
+  if(diagnostic_preparation==MaskedPreparation) diagnostic_preparation=ReplacedMask;
   FREE(pre_range_s);
   FREE(pre_range_e);
   FREE(pre_strong);
@@ -2843,6 +2868,97 @@ extern "C" char const * SME_DLL InputLinePrecomputedInfo(int n, void *arg[])
   return &OK_response;
 }
 
+// Native ABI: int nlines, int ids[nlines] (nullable), int nk, then three
+// double[nk] columns. Calls share the library's existing session serialization.
+extern "C" char const * SME_DLL SetIsotopologues(int n, void *arg[])
+{
+  if(n!=6 || !arg || !arg[0] || !arg[2])
+    return "SetIsotopologues: expected nlines, ids, nk, scale, B, mass";
+  const int nlines=*(int *)arg[0], nk=*(int *)arg[2];
+  const int *ids=(const int *)arg[1];
+  const double *scale=(const double *)arg[3], *B=(const double *)arg[4],
+               *mass=(const double *)arg[5];
+  if(nlines==0 && nk==0) ClearIsotopologues();
+  else
+  {
+    if(nlines<=0 || !flagLINELIST || nlines!=NLINES || nk<0)
+      return "SetIsotopologues: invalid nlines or nk for current line list";
+    if(nk && (!scale || !B || !mass))
+      return "SetIsotopologues: missing table column";
+    if((size_t)nk>isotope_table.max_size() || (size_t)nlines>LINE_ISO.max_size())
+      return "SetIsotopologues: size too large";
+    const int *effective_ids=ids;
+    if(!ids && !LINE_ISO.empty()) effective_ids=LINE_ISO.data();
+    for(int i=0; effective_ids && i<nlines; ++i)
+      if(effective_ids[i]<-1 || effective_ids[i]>=nk)
+        return "SetIsotopologues: id outside table";
+    for(int k=0; k<nk; ++k)
+      if(!isfinite(scale[k]) || scale[k]<0. || !isfinite(B[k]) ||
+         !isfinite(mass[k]) || mass[k]<=0.)
+        return "SetIsotopologues: invalid scale, B or mass";
+
+    // Complete every potentially throwing allocation before either swap.
+    try
+    {
+      std::vector<Isotopologue> table(nk);
+      for(int k=0; k<nk; ++k) table[k]={scale[k], B[k], mass[k]};
+      std::vector<int> replacement;
+      if(ids) replacement.assign(ids, ids+nlines);
+      else if(LINE_ISO.empty()) replacement.assign(nlines, -1);
+      if(!replacement.empty()) LINE_ISO.swap(replacement);
+      isotope_table.swap(table);
+    }
+    catch(const std::bad_alloc &) { return "SetIsotopologues: not enough memory"; }
+    ++isotope_generation;
+  }
+
+  InvalidatePreparedLineState();
+  InvalidateALMAXLineOpacityReuse();
+  FreePrecomputedLineInfo();
+  FreeActiveLineIndex();
+  // GetLineRange reads these even before preparation. Report empty ranges
+  // until the next full preparation rebuilds the flags, strengths and wings.
+  if(flagLINELIST) for(int i=0; i<NLINES; ++i)
+  {
+    MARK[i]=-1;
+    ALMAX[i]=0.;
+    Wlim_left[i]=Wlim_right[i]=WLCENT[i];
+  }
+  return &OK_response;
+}
+
+static void HashIsotopeBytes(uint64_t &hash, const void *data, size_t size)
+{
+  const unsigned char *bytes=(const unsigned char *)data;
+  for(size_t i=0; i<size; ++i) hash=(hash^bytes[i])*UINT64_C(1099511628211);
+}
+
+extern "C" char const * SME_DLL GetIsotopologueState(int n, void *arg[])
+{
+  if(n!=5 || !arg || !arg[0] || !arg[1] || !arg[2] || !arg[3] || !arg[4])
+    return "GetIsotopologueState: expected five output pointers";
+  uint64_t hash=UINT64_C(14695981039346656037);
+  // Missing IDs after an explicit clear have the same meaning as default IDs.
+  const int nlines=flagLINELIST ? NLINES : 0;
+  for(int i=0; i<nlines; ++i)
+  {
+    int id=LINE_ISO.empty() ? -1 : LINE_ISO[i];
+    HashIsotopeBytes(hash, &id, sizeof(id));
+  }
+  for(const auto &row : isotope_table)
+  {
+    HashIsotopeBytes(hash, &row.scale, sizeof(double));
+    HashIsotopeBytes(hash, &row.B, sizeof(double));
+    HashIsotopeBytes(hash, &row.mass, sizeof(double));
+  }
+  *(int *)arg[0]=!isotope_table.empty();
+  *(int *)arg[1]=nlines;
+  *(int *)arg[2]=(int)isotope_table.size();
+  *(uint64_t *)arg[3]=isotope_generation;
+  *(uint64_t *)arg[4]=hash;
+  return &OK_response;
+}
+
 extern "C" char const * SME_DLL InputLineList(int n, void *arg[]) /* Read in line list */
 {
   short l;
@@ -2863,6 +2979,7 @@ extern "C" char const * SME_DLL InputLineList(int n, void *arg[]) /* Read in lin
    GAMVW  - VAN DER WAALS DUMPING (C6);
 */
   if(n<2) {strncpy(result, "Not enough arguments", 511); return result;}
+  ClearIsotopologues();
   InvalidateALMAXLineOpacityReuse();
   InvalidatePreparedLineState();
   FreePrecomputedLineInfo();
@@ -2937,6 +3054,8 @@ extern "C" char const * SME_DLL InputLineList(int n, void *arg[]) /* Read in lin
 //  Wlim_left =(double  *)calloc(NLINES, sizeof(double));
 //  Wlim_right=(double  *)calloc(NLINES, sizeof(double));
 
+  try { LINE_ISO.assign(NLINES, -1); }
+  catch(const std::bad_alloc &) { return "InputLineList: not enough memory for line ids"; }
   CALLOC(spname,     NLINES*8, char);
   CALLOC(SPINDEX,    NLINES, int);
   CALLOC(ION,        NLINES, int);
@@ -2954,8 +3073,11 @@ extern "C" char const * SME_DLL InputLineList(int n, void *arg[]) /* Read in lin
   CALLOC(Wlim_left,  NLINES, double);
   CALLOC(Wlim_right, NLINES, double);
 
-  if(Wlim_right==NULL)
+  if(!spname || !SPINDEX || !ION || !MARK || !AUTOION || !WLCENT || !EXCIT ||
+     !GF || !GAMRAD || !GAMQST || !GAMVW || !ANSTEE || !IDHEL || !ALMAX ||
+     !Wlim_left || !Wlim_right)
   {
+    std::vector<int>().swap(LINE_ISO);
     FreeActiveLineIndex();
     if(spname !=NULL)
     {
@@ -8425,6 +8547,7 @@ extern "C" char const * SME_DLL Transf(int n, void *arg[])
 //              line,MARK[line],Wlim_left[line],WLCENT[line],Wlim_right[line],mark_total,NLINES);
 //    }
     if(TimingIsActive()) timing_stats.setup_sec+=TimingNowSec()-t_setup0;
+    diagnostic_preparation=use_precomputed_lineinfo ? MaskedPreparation : FullPreparation;
     transf_line_state_is_precomputed=use_precomputed_lineinfo;
     line_state_prepared=1;
   }
@@ -8752,6 +8875,7 @@ extern "C" char const * SME_DLL ALMAXRange(int n, void *arg[]) /* Compute ALMAX 
   almax_lineop_nrhox=NRHOX;
   almax_lineop_accrt=EPS1;
   almax_lineop_reuse_ready=1;
+  diagnostic_preparation=FullPreparation;
   line_state_prepared=1;
 
   FinalizeHlinopWarnings();
@@ -10920,6 +11044,65 @@ extern "C" char const * SME_DLL GetLineOpacity(int n, void *arg[]) /* Returns sp
 #define M0     1.660540e-27
 #define A0     5.29177249e-11
 
+// The read-only diagnostic below evaluates these same LINEOPAC quantities
+// before binary32 profile storage, without allocating another depth-by-line cache.
+static double PopulationMultiplier(const Isotopologue &row, double temperature)
+{
+  return row.scale==0. ? 0. : row.scale*exp(row.B/temperature);
+}
+
+static double ThermalMassTerm(double mass)
+{
+  return 1.66355e24/CLIGHT/CLIGHT/mass;
+}
+
+static double DopplerWidth(double temperature, double xmass, double vmicro)
+{
+  double vturb2=1.e26/CLIGHT/CLIGHT*vmicro*vmicro;
+  return sqrt(temperature*xmass+vturb2);
+}
+
+static double AboVelocity(double temperature, double mass)
+{
+  return sqrt(8.*K*temperature/PI/M0*(1./1.008+1./mass));
+}
+
+static const Isotopologue *LineIsotopologue(int line)
+{
+  if(isotope_table.empty() || LINE_ISO[line]<0) return NULL;
+  return &isotope_table[LINE_ISO[line]];
+}
+
+static double AbsorberMass(const Isotopologue *isotope, int line)
+{
+  return isotope ? isotope->mass : MOLWEIGHT[SPINDEX[line]];
+}
+
+extern "C" char const * SME_DLL GetIsotopologueDiagnostic(int n, void *arg[])
+{
+  if(n!=3 || !arg || !arg[0] || !arg[1] || !arg[2])
+    return "GetIsotopologueDiagnostic: expected line, layer, double[5]";
+  int line=*(int *)arg[0], layer=*(int *)arg[1];
+  if(!flagLINELIST || line<0 || line>=NLINES || layer<0 || layer>=NRHOX)
+    return "GetIsotopologueDiagnostic: line or layer outside range";
+  if(RejectUnpreparedLineState("GetIsotopologueDiagnostic")) return result;
+  if(diagnostic_preparation==ReplacedMask)
+    return "GetIsotopologueDiagnostic: preparation mask has been replaced";
+  if((diagnostic_preparation==MaskedPreparation && !pre_strong[line]) ||
+     (AUTOION[line] && (GAMVW[line]<=0. || GAMQST[line]<=0.)))
+    return "GetIsotopologueDiagnostic: line excluded from preparation";
+  const Isotopologue *row=LineIsotopologue(line);
+  double mass=AbsorberMass(row,line);
+  bool abo=ANSTEE[line] && strncmp(spname+8*line, "H ", 2);
+  double *out=(double *)arg[2];
+  out[0]=row ? PopulationMultiplier(*row,T[layer]) : 1.;
+  out[1]=mass;
+  out[2]=DopplerWidth(T[layer], ThermalMassTerm(mass), VTURB[layer]);
+  out[3]=abo ? mass : NAN;
+  out[4]=abo ? AboVelocity(T[layer],mass) : NAN;
+  return &OK_response;
+}
+
 void LINEOPAC(int LINE)
 {
   ScopedTimingCounter timing_counter(&timing_stats.lineopac_sec, &timing_stats.lineopac_calls);
@@ -10963,12 +11146,13 @@ void LINEOPAC(int LINE)
   double OPCONB, OPCONR, OPCON, DNDOPL, DLDOPL, A, UAV, V4, W4, VOIGT,
          XXRHO, XNELEC, XNATOM, XTK, XSTIM, VH, H1FRC, HE1FRC, H2molFRC,
          GVWPRT, TEMP3, TEMP6, ALINE, WLC, FR, EFRACT, SHFT, TEMPER,
-         DOPL, GQST, GVW, CW, GAMTOT, Vmicro, VTURB2, ALINE1,
+         DOPL, GQST, GVW, CW, GAMTOT, Vmicro, ALINE1,
          SIGMA, ALPHA, GX, X, GAMMAF, VBAR, CONWL5, HNUK;
   double opac[MOSIZE];
   short ion, ITAU;
   int i_cont;
 
+  const Isotopologue *isotope=LineIsotopologue(LINE);
   WAVE=WLCENT[LINE];
 //  i_cont=INDX_C[max(0,min((int)floor((WAVE-WFIRST)/DWAVE_C),NWAVE_C-1))];
 //  DDWL=(WAVE-WAVE_C[i_cont])/(WAVE_C[i_cont+1]-WAVE_C[i_cont]);
@@ -11001,9 +11185,6 @@ void LINEOPAC(int LINE)
     TEMP3=pow(TEMPER/10000., 0.3)*(H1FRC+0.413*HE1FRC+
               (flagH2broad?0.876*H2molFRC:0.));
 
-/* VTURB is in km/s, 1.E13 converts C to km/s, so VTURB2 is dimensionless */
-    VTURB2=1.e26/CLIGHT/CLIGHT*Vmicro*Vmicro;
-
 /* Loop through spectral lines */
 
     if(AUTOION[LINE] && (GAMVW[LINE]<=0.0 || GAMQST[LINE]<=0.0))
@@ -11021,12 +11202,14 @@ void LINEOPAC(int LINE)
 /* The fraction number of absorbing atoms */
 
       FR=FRACT[ITAU][SPINDEX[LINE]];
+      const double mass=AbsorberMass(isotope,LINE);
+      if(isotope) FR*=PopulationMultiplier(*isotope,TEMPER);
       EFRACT=FR*exp(-EXCIT[LINE]/(8.6171e-5*TEMPER));
 
 /* Wavelength independent things for a given line */
 
       YABUND[LINE]=Z*GF[LINE];
-      XMASS[LINE]=1.66355e24/CLIGHT/CLIGHT/MOLWEIGHT[SPINDEX[LINE]];
+      XMASS[LINE]=ThermalMassTerm(mass);
 //      printf("%s %g\n",Terminator(spname+8*LINE,4),MOLWEIGHT[SPINDEX[LINE]]);
       EXCUP[LINE]=EXCIT[LINE]+1./(WLC*8065.544e-8);
       if(!AUTOION[LINE] && (GAMVW[LINE]==0. || GAMQST[LINE]==0.))
@@ -11083,7 +11266,7 @@ void LINEOPAC(int LINE)
     DLDOPL is delta_lambda in Angstroems
     DNDOPL is delta_nu in Hz. */
 
-      DOPL=sqrt(TEMPER*XMASS[LINE]+VTURB2);
+      DOPL=DopplerWidth(TEMPER,XMASS[LINE],Vmicro);
       DLDOPL=WAVE*DOPL;
       VVOIGT[ITAU][LINE]=1./DLDOPL;
       DNDOPL=DOPL/WAVE;
@@ -11149,7 +11332,7 @@ void LINEOPAC(int LINE)
 //  Compute the halfwidth per unit perturber density for vbar
 
           GVW=pow(4./PI, ALPHA*0.5)*GAMMAF*1.e4*SIGMA;
-          VBAR=sqrt(8.*K*TEMPER/PI/M0*(1./1.008+1./MOLWEIGHT[SPINDEX[LINE]]));
+          VBAR=AboVelocity(TEMPER,mass);
           GVW=GVW*pow(VBAR/1.e4, 1.-ALPHA);
 
 //  Fullwidth given H1FRC perturbers per cm^3 with approximate HeI and

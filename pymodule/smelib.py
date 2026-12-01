@@ -1,5 +1,7 @@
 """ Wrapper for SME C library """
 
+import ctypes
+import operator
 import os
 from os.path import dirname, abspath, join
 import numpy as np
@@ -234,6 +236,79 @@ class SME_DLL:
 
         _smelib.InputLineList(species, atomic)
         self.linelist = linelist
+
+    def _call_isotopologue_function(self, name, *pointers):
+        # Resolve on use so importing this wrapper still works with older DLLs.
+        if not hasattr(self, "_isotope_library"):
+            # Use the same process-global state as _smelib.InputLineList.
+            # POSIX looks up dependencies through the extension handle. On
+            # Windows use the DLL this module loaded before importing _smelib.
+            handle_path = libfile if os.name == "nt" else _smelib.__file__
+            self._isotope_library = ctypes.PyDLL(handle_path)  # keep the GIL
+        try:
+            function = getattr(self._isotope_library, name)
+        except AttributeError as exc:
+            raise RuntimeError(f"The loaded SMElib does not export {name}") from exc
+        function.argtypes = (ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))
+        function.restype = ctypes.c_char_p
+        args = (ctypes.c_void_p * len(pointers))(*pointers)
+        message = function(len(args), args)
+        if message:
+            raise RuntimeError(message.decode())
+
+    def SetIsotopologues(self, nlines, ids, nk, scale, B, mass):
+        """Install copied per-line IDs and a (scale, B in K, mass in u) table.
+
+        Use -1 for unlabelled lines, None to reuse the current IDs, or zero
+        counts to clear. A successful call clears precomputed selection and
+        line ranges. Reload when an edit changes a line's isotope identity.
+        """
+        nlines, nk = operator.index(nlines), operator.index(nk)
+        if not (0 <= nlines <= np.iinfo(np.intc).max and 0 <= nk <= np.iinfo(np.intc).max):
+            raise ValueError("nlines and nk must be nonnegative C int counts")
+        if ids is not None:
+            ids = np.asarray(ids)
+            if ids.shape != (nlines,) or (ids.size and ids.dtype.kind not in "iu"):
+                raise ValueError("ids must be a one-dimensional integer array of length nlines")
+            if ids.size and (int(ids.min()) < np.iinfo(np.intc).min or
+                             int(ids.max()) > np.iinfo(np.intc).max):
+                raise ValueError("id outside C int range")
+            ids = np.require(ids, dtype=np.intc, requirements=["C", "A"])
+        columns = [np.require(v, dtype=np.float64, requirements=["C", "A"])
+                   for v in (scale, B, mass) if v is not None]
+        if any(v.shape != (nk,) for v in columns) or (nk and len(columns) != 3):
+            raise ValueError("scale, B and mass must each have length nk")
+        count, rows = ctypes.c_int(nlines), ctypes.c_int(nk)
+        table = [v.ctypes.data for v in columns] if nk else [None, None, None]
+        self._call_isotopologue_function(
+            "SetIsotopologues", ctypes.addressof(count),
+            None if ids is None else ids.ctypes.data, ctypes.addressof(rows),
+            *table)
+
+    def GetIsotopologueState(self):
+        """Return (enabled, current line count, table rows, generation, checksum)."""
+        enabled, nlines, nk = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        generation, checksum = ctypes.c_uint64(), ctypes.c_uint64()
+        outputs = (enabled, nlines, nk, generation, checksum)
+        self._call_isotopologue_function("GetIsotopologueState",
+                                         *map(ctypes.addressof, outputs))
+        return bool(enabled.value), nlines.value, nk.value, generation.value, checksum.value
+
+    def GetIsotopologueDiagnostic(self, line, layer):
+        """Test-only, read-only double evaluation for a prepared line and layer.
+
+        Return population multiplier, Doppler mass (u), dimensionless DOPL,
+        ABO mass (u) and VBAR (m/s). Inactive ABO entries are NaN.
+        """
+        indices = [operator.index(i) for i in (line, layer)]
+        if any(i < 0 or i > np.iinfo(np.intc).max for i in indices):
+            raise ValueError("line and layer must be nonnegative C int indices")
+        line, layer = map(ctypes.c_int, indices)
+        out = (ctypes.c_double * 5)()
+        self._call_isotopologue_function("GetIsotopologueDiagnostic",
+                                         ctypes.addressof(line), ctypes.addressof(layer),
+                                         ctypes.addressof(out))
+        return tuple(out)
 
     def OutputLineList(self):
         """
@@ -562,7 +637,9 @@ class SME_DLL:
 
     def GetLineRange(self):
         """ Get the effective wavelength range for each line
-        i.e. the wavelengths for which the line has significant impact
+        i.e. the wavelengths for which the line has significant impact.
+        After SetIsotopologues both endpoints equal the line center until
+        Transf or ALMAXRange prepares the lines again.
 
         Returns
         -------
