@@ -30,6 +30,10 @@
   call `UpdateLineList32`.
 
 ### Fixed
+- `CentralDepth` gave wrong depths for hydrogen lines: the line opacity was
+  not set in the hydrogen branch. The result depended on the build (0 in a
+  standalone build; for H beta in a 4500 K giant 0.92 instead of 0.63 through
+  PySME). Spectra and the depths of other lines are unchanged.
 - With a non-default hydrogen option, the hydrogen continuum opacity is no
   longer counted twice in a narrow interval (0.01-0.065 A) at each series limit
   n = 1-8. Default spectra are unchanged.
