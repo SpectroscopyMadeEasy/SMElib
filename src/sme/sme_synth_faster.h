@@ -69,7 +69,9 @@ extern "C" const char *SME_DLL SetEosWarmStartMode(int n, void *arg[]); /* Scope
 extern "C" const char *SME_DLL SelectStrongLinesByBins(int n, void *arg[]); /* Select lines by cumulative metric in wavelength bins */
 extern "C" const char *SME_DLL InputLinePrecomputedInfo(int n, void *arg[]); /* Input precomputed line ranges/strong mask */
 // int nlines, optional int ids[nlines], int nk, double scale[nk], B[nk], mass[nk].
-// (0,0) counts clear. On success GetLineRange returns centers until re-prepared.
+// ids=NULL reuses current IDs. (nlines,nk)=(0,0) clears IDs and table.
+// A successful set or clear invalidates preparation, precomputed ranges/masks
+// and ALMAX reuse. GetLineRange returns centers until re-prepared.
 extern "C" const char *SME_DLL SetIsotopologues(int n, void *arg[]);
 // Output pointers: int enabled, nlines, nk; uint64_t generation, FNV-1a checksum.
 extern "C" const char *SME_DLL GetIsotopologueState(int n, void *arg[]);

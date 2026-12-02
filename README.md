@@ -40,6 +40,33 @@ See [Versions and branches](docs/versioning_and_branches.md) for the version sch
 SMElib requires the files installed in `share/libsme`.
 Set their location with `SetLibraryPath`, inspect it with `GetLibraryPath`, and list the required files with `GetDataFiles`.
 
+## Isotopologue interface
+
+The three functions take an argument count and an array of pointers
+(`int n, void *arg[]`). In the order below, scalars are passed by address
+and arrays by a pointer to their first element.
+
+| Function | Arguments in order |
+| --- | --- |
+| `SetIsotopologues` | `int *nlines`, `int ids[nlines]`, `int *nk`, `double scale[nk]`, `double B[nk]` (K), `double mass[nk]` (u) |
+| `GetIsotopologueState` | Five outputs, `int *enabled`, `int *nlines`, `int *nk`, `uint64_t *generation`, `uint64_t *checksum` |
+| `GetIsotopologueDiagnostic` | `int *line`, `int *layer` (both zero-based), `double out[5]` |
+
+After `InputLineList`, install IDs in loaded line order. ID −1 uses the parent
+species. IDs 0 through `nk - 1` select the table row supplying the multiplier
+`scale * exp(B/T)` and absorber mass. The setter validates and copies the IDs
+and table together. With `ids=NULL` it reuses the current IDs. Counts
+`(nlines, nk) = (0, 0)` clear the mapping and disable isotope treatment.
+Loading a new line list clears the previous mapping.
+
+A successful set or clear invalidates prepared line data, precomputed ranges
+and strength masks, active-line indices, and ALMAX reuse. `GetLineRange`
+returns each line centre at both ends until the next preparation. The state
+query returns the current dimensions, generation and checksum of IDs and table.
+The diagnostic is for tests. For a prepared line and layer, it returns the
+population multiplier, absorber mass (u), Doppler width (DOPL), ABO mass (u)
+and ABO velocity (m/s). The last two values are NaN when ABO is inactive.
+
 ## Build
 
 Building from source requires C++, Fortran, Autoconf, Automake, and Libtool.

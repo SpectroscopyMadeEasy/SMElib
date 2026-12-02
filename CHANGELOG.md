@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- `SetIsotopologues` installs per-line isotope IDs and a table of population
+  factors and masses. `GetIsotopologueState` reads the installed state.
+  `GetIsotopologueDiagnostic` reports prepared line and layer values for tests.
 - `UpdateLineList32`, which is `UpdateLineList` with a 32-bit number of lines
   and 32-bit line indices. `UpdateLineList` takes them as 16-bit integers, so
   it can only reach line indices 0-32767, at most 32767 lines at a time. It is
