@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## [v6.13.25] - 2026-12-02
+
+**Results change for Nb:** the first ionization energy of Nb was wrong, and
+abundances derived from Nb I lines rise by roughly 0.1-0.15 dex for
+4500-6500 K.
+
+New features are continuum scattering mode 2 with NLTE departure coefficients,
+spherical transfer on a reference optical-depth scale, and `UpdateLineList32`.
+Compared with v6.13.24, results also change for the central depths of hydrogen
+lines, the contribution functions of grazing rays in spherical models, and lines
+whose van der Waals parameter changes its form in `UpdateLineList`. Some calls
+that used to succeed with wrong or out-of-date input now return an error.
 
 ### Added
 - Continuum scattering mode 2 now works with NLTE departure coefficients. If a
