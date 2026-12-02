@@ -14,12 +14,26 @@
   returns zero there and puts the same total on the layers above it. Core
   rays are unchanged to round-off, and spectra and continua are bitwise
   identical.
+  `InputModel` now returns an error for a spherical model with non-finite
+  values, a depth scale that is not strictly increasing, or heights that are
+  not strictly decreasing, and for an unknown model type; these were accepted
+  before.
   See `docs/spherical_tau.md`.
+- `UpdateLineList32`, which is `UpdateLineList` with a 32-bit number of lines
+  and 32-bit line indices. `UpdateLineList` takes them as 16-bit integers, so
+  it can only reach line indices 0-32767, at most 32767 lines at a time. It is
+  unchanged for existing callers. The corresponding PySME change makes PySME
+  call `UpdateLineList32`.
 
 ### Fixed
 - With a non-default hydrogen option, the hydrogen continuum opacity is no
   longer counted twice in a narrow interval (0.01-0.065 A) at each series limit
   n = 1-8. Default spectra are unchanged.
+- The first ionization energy of Nb is 6.759 eV (NIST: 6.75885 eV); it was
+  6.879 eV. At 5000 K the Nb I partition function changes by about 2 % and
+  Nb II/Nb I by a factor of 1.3. For a given Nb I line strength the abundance
+  rises by roughly 0.1-0.15 dex for 4500-6500 K; Nb II lines are barely
+  affected.
 - Line data are prepared only by `Transf` and `ALMAXRange`. Before that, or
   after one of their inputs changed (line list, model, abundances, ionization,
   departure coefficients, or a changed line-broadening or hydrogen-line
@@ -29,6 +43,22 @@
   with NaN for the line opacity and the total source function. A new
   wavelength range or `Opacity` call keeps the preparation. Spectra computed in
   the normal order are unchanged.
+- `UpdateLineList` now updates the form of the van der Waals parameter along
+  with its value. A line whose `gamvw` changed between a packed ABO value
+  (> 10) and a log damping constant or 0 kept the old form: a new ABO value was
+  used as a damping constant, which removed the line from the spectrum, and a
+  line that had an ABO value lost its van der Waals broadening. `InputLineList`
+  and updates that keep the form give the same results as before.
+- `UpdateLineList` and `UpdateLineList32` check all replacements before they
+  change any line. A rejected update leaves the line list and the prepared line
+  data as they were; it used to keep the replacements made before the bad one.
+- `UpdateLineList` and `UpdateLineList32` now return an error if the central
+  wavelengths would not be in ascending order after the update, as
+  `InputLineList` does. They used to accept this, and the adaptive wavelength
+  grid could then drop other lines from the spectrum without a message.
+  Behaviour change: a calculation on a fixed wavelength grid, which did not
+  depend on the order, now gets the error too. Load such a list again, sorted,
+  with `InputLineList`.
 
 ## [v6.13.24] - 2026-11-28
 

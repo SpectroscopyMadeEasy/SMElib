@@ -3153,11 +3153,15 @@ extern "C" char const * SME_DLL OutputLineList(int n, void *arg[]) /* Return lin
   return &OK_response;
 }
 
-extern "C" char const * SME_DLL UpdateLineList(int n, void *arg[]) /* Change line list parameters */
+/* Body of UpdateLineList and UpdateLineList32, which differ only in the
+   integer type of the number of lines (arg[0]) and of their indices (arg[3]). */
+template <typename UPDINT>
+static char const *ReplaceLines(int n, void *arg[])
 {
   static char ERRMES[60];
   char tmpname[8];
-  short LINE, NUPDTE, *INDEX;
+  UPDINT *INDEX;
+  int LINE, NUPDTE;
   double GFLOG, GRLG10, GSLG10, GWLG10,
          *a1, *a2, *a3, *a4, *a5, *a6, *a7, *a8;
   IDL_STRING *a0;
@@ -3180,11 +3184,12 @@ extern "C" char const * SME_DLL UpdateLineList(int n, void *arg[]) /* Change lin
     strncpy(result, "Line list was not set. Cannot update.", 511);
     return result;
   }
-  FreePrecomputedLineInfo();
-  NUPDTE=*(short *)arg[0];
-  if(NUPDTE<1) return &OK_response;
-  InvalidateALMAXLineOpacityReuse();
-  InvalidatePreparedLineState();
+  NUPDTE=*(UPDINT *)arg[0];
+  if(NUPDTE<1)
+  {
+    FreePrecomputedLineInfo();
+    return &OK_response;
+  }
 
   a0=(IDL_STRING *)arg[1];     /* Setup pointers for species        */
   a1=(double *)arg[2];         /* Setup pointers to line parameters */
@@ -3195,11 +3200,17 @@ extern "C" char const * SME_DLL UpdateLineList(int n, void *arg[]) /* Change lin
   a6=a5+NUPDTE;
   a7=a6+NUPDTE;
   a8=a7+NUPDTE;
-  INDEX=(short *)arg[3];
+  INDEX=(UPDINT *)arg[3];
+
+/* Check all replacements before changing anything, so that a rejected update
+   leaves the line list and the prepared line data as they were */
+
+  std::vector<double> new_wlcent(WLCENT, WLCENT+NLINES);
   for(LINE=0; LINE<NUPDTE; LINE++)
   {
     double WW, EXC;
-    short i, l;
+    int i;
+    short l;
 
     i=INDEX[LINE];
     if(i<0 || i>=NLINES)
@@ -3227,8 +3238,31 @@ extern "C" char const * SME_DLL UpdateLineList(int n, void *arg[]) /* Change lin
                                                log10(GF[i]));
       return ERRMES;
     }
+    new_wlcent[i]=WW; /* If a line is replaced twice, the last one counts */
+  }
 
-    WLCENT[i]=WW;
+/* As for InputLineList, central wavelengths must not decrease. This applies to
+   the list after all replacements, not after each one. */
+
+  for(LINE=0; LINE<NLINES-1; LINE++)
+  {
+    if(new_wlcent[LINE]>new_wlcent[LINE+1])
+    {
+      strncpy(result, "Line list would not be sorted in wavelength ascending order "
+                      "after the update", 511);
+      return result;
+    }
+  }
+
+  FreePrecomputedLineInfo();
+  InvalidateALMAXLineOpacityReuse();
+  InvalidatePreparedLineState();
+
+  for(LINE=0; LINE<NUPDTE; LINE++)
+  {
+    int i=INDEX[LINE];
+
+    WLCENT[i]=a3[LINE];
     GFLOG    =a5[LINE];
     GAMRAD[i]=a6[LINE];
     GAMQST[i]=a7[LINE];
@@ -3241,6 +3275,7 @@ extern "C" char const * SME_DLL UpdateLineList(int n, void *arg[]) /* Change lin
       if(GAMQST[i]<0.) GAMQST[i]=pow10(GAMQST[i]);
       GSLG10=0.;
       if(GAMQST[i]>0.) GSLG10=log10(GAMQST[i]);
+      ANSTEE[i]=(GAMVW[i]>10.)?1:0; /* Packed ABO value, as in InputLineList */
       if(GAMVW[i] <0.) GAMVW[i]=pow10(GAMVW[i]);
       GWLG10=0.;
       if(GAMVW[i] >0.) GWLG10=log10(GAMVW[i]);
@@ -3256,6 +3291,19 @@ extern "C" char const * SME_DLL UpdateLineList(int n, void *arg[]) /* Change lin
     Wlim_right[i]=min(WLCENT[i]+1000., 20000000.);
   }
   return &OK_response;
+}
+
+/* Change line list parameters. The number of lines and their indices are 16-bit,
+   so only indices 0-32767 can be reached, at most 32767 lines at a time. */
+extern "C" char const * SME_DLL UpdateLineList(int n, void *arg[])
+{
+  return ReplaceLines<short>(n, arg);
+}
+
+/* Same as UpdateLineList, with a 32-bit number of lines and 32-bit indices */
+extern "C" char const * SME_DLL UpdateLineList32(int n, void *arg[])
+{
+  return ReplaceLines<int>(n, arg);
 }
 
 /*  TWO TYPES OF INTERPOLATION (SEE COMMENTS IN "RATIO") */
