@@ -12300,8 +12300,6 @@ void OPMTRX1(double *XK, double *XC, double *source_line,
         ALINE1*=XNLTE;
         if(!use_line_inclusive_scattering_source)
           source_line[ITAU]=ALINE1*SRC_line;
-        else
-          ALINE=ALINE1;
       }
     }
     else   // Non-hydrogen line
@@ -12350,10 +12348,10 @@ void OPMTRX1(double *XK, double *XC, double *source_line,
         if(!use_line_inclusive_scattering_source)
           source_line[ITAU]=ALINE1*SRC_line;
       }
-      ALINE=ALINE1;
 //        printf("%d %d %10.8g %10.8g %10.8g %10.8g\n"
 //               ,ITAU,NRHOX,wave,A,ALINE1/VOIGT,ALINE1);
     }
+    ALINE=ALINE1;           // Line opacity, for hydrogen and all other lines
 
 /* Compute total opacity */
 
