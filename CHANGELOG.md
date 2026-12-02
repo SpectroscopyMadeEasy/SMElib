@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Fixed
+- With a non-default hydrogen option, the hydrogen continuum opacity is no
+  longer counted twice in a narrow interval (0.01-0.065 A) at each series limit
+  n = 1-8. Default spectra are unchanged.
 - Line data are prepared only by `Transf` and `ALMAXRange`. Before that, or
   after one of their inputs changed (line list, model, abundances, ionization,
   departure coefficients, or a changed line-broadening or hydrogen-line

@@ -21,9 +21,11 @@ def _balmer(nup, loggf):
     return [1.0, 1.0, wa, 10.199, loggf, 8.0, 2.0, float(nup)]
 
 
-def _run(mode, lines, w1, w2, probe=(), synth=True, scale=0.0):
+def _run(mode, lines, w1, w2, probe=(), synth=True, scale=0.0, medium=None):
     dll = SME_DLL(smelib_libfile, DATADIR)
     dll.SetLibraryPath(DATADIR)
+    if medium is not None:
+        dll.SetWavelengthMedium(medium)
     dll.SetHydrogenOccupation(mode, scale)
     dll.InputLineList({"species": np.array(["H 1"] * len(lines)), "atomic": np.array(lines, float)})
     dll.InputModel(5770, 4.44, 0.7, get_atmo())
@@ -68,6 +70,31 @@ def test_dissolved_continuum_is_smooth_at_the_balmer_edge():
     np.testing.assert_allclose(on[3640.0][1], off[3640.0][1], rtol=1e-6)
     assert np.all(on[3700.0][1] >= off[3700.0][1])
     assert on[3700.0][1][deep] > 1.05 * off[3700.0][1][deep]
+
+
+def _vac_to_air(wv):
+    s2 = (1e4 / wv) ** 2
+    return wv / (1 + 0.0000834254 + 0.02406147 / (130 - s2) + 0.00015998 / (38.9 - s2))
+
+
+@pytest.mark.parametrize("medium", ["vac", "air"])
+@pytest.mark.parametrize("n, energy", [(1, 0.0), (2, 82259.105), (3, 97492.302), (4, 102823.893)])
+def test_dissolved_continuum_does_not_overlap_the_ordinary_one(medium, n, energy):
+    """HBOP's dissolved part of level n started at the level-energy edge, HOP's ordinary
+    bound-free opacity of level n ends at the hydrogenic edge, up to 0.065 A redward:
+    level n was counted twice in between."""
+    own = 1e8 / (109678.764 - energy)                  # vacuum edge from the level energy
+    ordinary = 2.997925e18 / 3.28805e15 * n**2         # where HOP stops level n
+    probe = (own - 0.01, 0.5 * (own + ordinary), ordinary + 0.01)
+    if medium == "air" and n > 1:                      # below 2000 A the scales agree
+        probe = tuple(_vac_to_air(w) for w in probe)
+    _, on = _run(1, [H_BETA], probe[0] - 0.3, probe[-1] + 0.3, probe, synth=False, medium=medium)
+
+    left, middle, right = (on[w][1][40] for w in probe)
+    # in the interval only the ordinary opacity of level n acts, and redward of it the
+    # dissolved part takes over without a step
+    assert abs(middle / left - 1) < 0.01
+    assert abs(right / middle - 1) < 0.01
 
 
 def test_line_opacity_and_line_range():

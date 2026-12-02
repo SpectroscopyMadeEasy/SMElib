@@ -2024,16 +2024,27 @@ static void ComputeHydrogenOccupation(void)
    is at 3647.05 A), with the medium set to air it is the true vacuum
    wavelength.  hbop.f converts wavelengths above 2000 A from air to
    vacuum unless its medium is vacuum.  The wavelength passed is chosen so
-   that hbop.f uses the same vacuum wavelength as HOP: the dissolved part
-   then starts exactly at the HOP edges, with nothing counted twice. */
+   that hbop.f uses the same vacuum wavelength as HOP.
+
+   The edges differ, though: HOP stops the ordinary bound-free opacity of
+   level n at the frequency 3.28805e15/n**2 (COULX), while hbop.f starts the
+   dissolved part where the photon energy falls below the ionization energy
+   from its measured level energies, 0.01-0.065 A blueward (n = 1-8, e.g.
+   3647.018 against 3647.055 A for n = 2).  So a level takes part here only
+   where HOP has stopped it; otherwise it would be counted twice. */
 static void HydrogenDissolvedOpacity(double *ahyd)
 {
-  int j, nbf = HOCC_NBF;
+  int j, nbf = 0;
   float nh, nhe, ne, t, d;
   double wvac = 2.997925e18/FREQ;
   /* vacuum medium: hbop.f takes the vacuum wavelength as it is */
   double wave = (wvac > 2000. && wavelength_medium!=WL_MEDIUM_VAC) ?
                 vacair_(&wvac) : wvac;
+
+  /* levels n = 1..nbf: redward of their HOP edge (the edges move redward
+     with n, and levels above have not reached their own edge either) */
+  while(nbf < HOCC_NBF && FREQ < 3.28805e15/((nbf+1.)*(nbf+1.))) nbf++;
+  if(nbf == 0) return;
 
   for(j=0; j<NRHOX; j++)
   {
