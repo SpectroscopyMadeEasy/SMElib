@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+- Spherical transfer on a reference optical-depth scale (SPH+TAU), through the
+  new `InputModelEx` interface; `GetModelInputCapabilities` lists the supported
+  geometry and depth-scale combinations. `InputModel` keeps its meaning (`SPH`
+  means SPH/RHOX), and the new mode is used only when requested. Spherical
+  contribution functions are accumulated in a temporary ray-depth array and
+  folded into the physical layers. For rays that turn inside the atmosphere
+  (grazing rays) this changes the contribution functions: the old code
+  returned nonzero values for layers below the turning point, the new code
+  returns zero there and puts the same total on the layers above it. Core
+  rays are unchanged to round-off, and spectra and continua are bitwise
+  identical.
+  See `docs/spherical_tau.md`.
+
 ### Fixed
 - Line data are prepared only by `Transf` and `ALMAXRange`. Before that, or
   after one of their inputs changed (line list, model, abundances, ionization,
