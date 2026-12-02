@@ -182,6 +182,14 @@ double *YABUND, *XMASS, *EXCUP, *ENU4, *ENL4;
 float *LINEOP[MOSIZE], *AVOIGT[MOSIZE], *VVOIGT[MOSIZE];
 double LTE_b[MOSIZE];
 double **BNLTE_low, **BNLTE_upp;
+struct NLTEDepartureInfo
+{
+  short depth_count;
+  bool invalid;
+};
+static NLTEDepartureInfo *NLTE_departure_info=NULL;
+static int NLTE_bad_count=0, NLTE_loaded_count=0;
+static int NLTE_depth_counts[MOSIZE+1]={};
 int    allocated_NLTE_lines=0;
 float **FRACT=NULL, **PARTITION_FUNCTIONS=NULL,
        *POTION=NULL, *MOLWEIGHT=NULL;
@@ -208,6 +216,48 @@ short flagMODEL, flagWLRANGE, flagABUND, flagLINELIST,
 short debug_print;
 short continuum_scattering_source_mode=0;
 static int continuum_mode1_deprecation_warned=0;
+
+/* Mode-2 failures use the normal SMElib string-return convention.  Keeping
+ * this diagnostic thread-local prevents concurrent library instances from
+ * overwriting each other's error. */
+static thread_local bool nlte_mode2_failed=false;
+static thread_local char nlte_mode2_error[512];
+
+static void ClearNLTEMode2Error()
+{
+  nlte_mode2_failed=false;
+  nlte_mode2_error[0]='\0';
+}
+
+static void SetNLTEMode2Error(const char *quantity, double value,
+                              double wave, int depth)
+{
+  if(nlte_mode2_failed) return;
+  nlte_mode2_failed=true;
+  snprintf(nlte_mode2_error, sizeof(nlte_mode2_error),
+           "NLTE continuum scattering mode 2 invalid %s at %.8f A, depth %d (% .17g); use continuum_scattering_mode = 0",
+           quantity, wave, depth, value);
+}
+
+static bool NLTEMode2Active()
+{
+  return continuum_scattering_source_mode==2 && initNLTE;
+}
+
+static bool ValidateNLTEMode2Coefficients();
+static double ContinuumCoherentScattering(int depth);
+static void InvalidatePreparedLineState(void);
+static void InvalidateALMAXLineOpacityReuse(void);
+
+static const char *FinishNLTEMode2Call()
+{
+  if(!nlte_mode2_failed) return &OK_response;
+  /* A failed source solve must not leave partially prepared line state for a
+   * following segment or synthesis. */
+  InvalidatePreparedLineState();
+  InvalidateALMAXLineOpacityReuse();
+  return nlte_mode2_error;
+}
 
 static double PlanckLambdaSource(double conwl5, double hnuk, double temper)
 {
@@ -628,7 +678,7 @@ static void SolveTridiagonalSystem(int n, double *lower, double *diag,
   for(i=n-2; i>=0; i--) solution[i]=dprime[i]-cprime[i]*solution[i+1];
 }
 
-static void SolveContinuumScatteringMomentSphRhox(double *rhox, double *radius,
+static int SolveContinuumScatteringMomentSphRhox(double *rhox, double *radius,
                                                   double *kappa_cont,
                                                   double *sigma_cont,
                                                   double *chi_cont,
@@ -677,7 +727,7 @@ static int SolveSmallDenseSystem(int n, int nrhs, double *matrix, double *rhs)
   return 1;
 }
 
-static void SolveScatteringFeautrierPP(double *rhox, double *kappa,
+static int SolveScatteringFeautrierPP(double *rhox, double *kappa,
                                         double *sigma, double *chi,
                                         double *planck, int nrhox,
                                         double *mean_intensity,
@@ -708,7 +758,7 @@ static void SolveScatteringFeautrierPP(double *rhox, double *kappa,
       mean_intensity[i]=planck[i];
       source[i]=planck[i];
     }
-    return;
+    return (nrhox<3 && max_scatter_fraction>=1.e-14)?0:-1;
   }
 
   for(i=1; i<nrhox; i++)
@@ -774,12 +824,13 @@ static void SolveScatteringFeautrierPP(double *rhox, double *kappa,
       for(n=0; n<nmu; n++) right[m*(nmu+1)+n]=upper[m*nmu+n];
     if(!SolveSmallDenseSystem(nmu, nmu+1, diagonal.data(), right.data()))
     {
+      const int failed_depth=i;
       for(i=0; i<nrhox; i++)
       {
         mean_intensity[i]=planck[i];
         source[i]=planck[i];
       }
-      return;
+      return failed_depth;
     }
     for(m=0; m<nmu; m++)
     {
@@ -811,26 +862,29 @@ static void SolveScatteringFeautrierPP(double *rhox, double *kappa,
     mean_intensity[i]=jbar;
     source[i]=(chi[i]>0.)?(kappa[i]*planck[i]+sigma[i]*jbar)/chi[i]:planck[i];
   }
+  return -1;
 }
 
 static void SolveScatteringSourceGeometry(double *rhox, double *kappa,
                                           double *sigma, double *chi,
                                           double *planck, int nrhox,
                                           double *mean_intensity,
-                                          double *source)
+                                          double *source, double wave)
 {
-  int i;
+  int failed_depth;
   if(MOTYPE==3)
   {
     std::vector<double> radius(nrhox, 0.);
-    for(i=0; i<nrhox; i++) radius[i]=RADIUS+RAD_ATMO[i];
-    SolveContinuumScatteringMomentSphRhox(rhox, radius.data(), kappa, sigma,
-                                          chi, planck, nrhox,
-                                          mean_intensity, source);
+    for(int i=0; i<nrhox; i++) radius[i]=RADIUS+RAD_ATMO[i];
+    failed_depth=SolveContinuumScatteringMomentSphRhox(
+        rhox, radius.data(), kappa, sigma, chi, planck, nrhox,
+        mean_intensity, source);
   }
   else
-    SolveScatteringFeautrierPP(rhox, kappa, sigma, chi, planck, nrhox,
-                               mean_intensity, source);
+    failed_depth=SolveScatteringFeautrierPP(
+        rhox, kappa, sigma, chi, planck, nrhox, mean_intensity, source);
+  if(initNLTE && failed_depth>=0)
+    SetNLTEMode2Error("scattering solve", NAN, wave, failed_depth);
 }
 
 /* Small public diagnostic for the PP solver.  It is intentionally separate
@@ -946,7 +1000,7 @@ static double InterfaceSphericalDiffusion(double r0, double r1,
   return 2.*d0*d1/(d0+d1);
 }
 
-static void SolveContinuumScatteringMomentSphRhox(double *rhox, double *radius,
+static int SolveContinuumScatteringMomentSphRhox(double *rhox, double *radius,
                                                   double *kappa_cont,
                                                   double *sigma_cont,
                                                   double *chi_cont,
@@ -972,7 +1026,7 @@ static void SolveContinuumScatteringMomentSphRhox(double *rhox, double *radius,
       mean_intensity[i]=planck[i];
       source_cont[i]=planck[i];
     }
-    return;
+    return (nrhox<3 && max_scatter_fraction>=1.e-14)?0:-1;
   }
 
   r_ref=radius[nrhox-1];
@@ -1026,6 +1080,7 @@ static void SolveContinuumScatteringMomentSphRhox(double *rhox, double *radius,
     else
       source_cont[i]=planck[i];
   }
+  return -1;
 }
 
 /* Precomputed line information control */
@@ -1136,6 +1191,69 @@ time_t t_op=0, t_rt=0, t_tot=0;
 #define CALLOC(ptr, varlen, vartype) ptr=(vartype*)calloc(varlen, sizeof(vartype))
 
 #define FREE(ptr) if(ptr!=NULL) {free((char *)ptr); ptr=NULL;}
+
+static bool ValidateNLTEMode2Coefficients()
+{
+  if(!NLTEMode2Active()) return true;
+  if(NLINES!=allocated_NLTE_lines || NRHOX<2 || NRHOX>MOSIZE ||
+     NLTE_depth_counts[NRHOX]!=NLTE_loaded_count)
+  {
+    nlte_mode2_failed=true;
+    snprintf(nlte_mode2_error, sizeof(nlte_mode2_error),
+             "NLTE continuum scattering mode 2: reload departure coefficients after changing the model depth count or line list size");
+    return false;
+  }
+  if(NLTE_bad_count==0) return true;
+  for(int line=0; line<allocated_NLTE_lines; line++)
+  {
+    if(!NLTE_departure_info[line].invalid) continue;
+    for(int depth=0; depth<NRHOX; depth++)
+    {
+      double low=BNLTE_low[line][depth], upp=BNLTE_upp[line][depth];
+      if(!isfinite(low) || low<=0.)
+      {
+        SetNLTEMode2Error("lower departure coefficient", low, WLCENT[line], depth);
+        return false;
+      }
+      if(!isfinite(upp) || upp<=0.)
+      {
+        SetNLTEMode2Error("upper departure coefficient", upp, WLCENT[line], depth);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+static double NLTEMode2LineOpacityFactor(double lower, double upper,
+                                         double exp_hnu_over_kt)
+{
+  const double factor=lower/(exp_hnu_over_kt-1.)*(exp_hnu_over_kt-upper/lower);
+  if(isfinite(factor)) return factor;
+  /* Avoid overflow in upper/lower for extreme positive coefficients. */
+  return lower+(lower-upper)/(exp_hnu_over_kt-1.);
+}
+
+static double NLTEMode2ThermalSource(double line_emissivity,
+                                     double line_opacity,
+                                     double continuum_opacity,
+                                     double planck, double wave, int depth)
+{
+  const double kappa_c=max(0., continuum_opacity-ContinuumCoherentScattering(depth));
+  const double thermal_opacity=line_opacity+kappa_c;
+  if(!isfinite(kappa_c) || !isfinite(thermal_opacity) || thermal_opacity<=0.)
+  {
+    SetNLTEMode2Error("thermal opacity", thermal_opacity, wave, depth);
+    return 0.;
+  }
+  const double source=(line_emissivity+kappa_c*planck)/thermal_opacity;
+  if(!isfinite(source) || source<0.)
+  {
+    SetNLTEMode2Error("B_eff", source, wave, depth);
+    return 0.;
+  }
+  return source;
+}
 
 typedef struct
 {
@@ -3318,6 +3436,13 @@ extern "C" char const * SME_DLL GetModelInputCapabilities(int n, void *arg[])
   return "PP:RHOX,PP:TAU,SPH:RHOX,SPH:TAU";
 }
 
+extern "C" char const * SME_DLL GetContinuumScatteringCapabilities(int n, void *arg[])
+{
+  (void)n;
+  (void)arg;
+  return "LTE,NLTE";
+}
+
 static char const * LoadInputModel(int n, void *arg[], bool extended) /* Read in model atmosphere */
 {
   int IM, im, i, arg_offset;
@@ -3615,6 +3740,16 @@ extern "C" char const * SME_DLL InputDepartureCoefficients(int n, void *arg[])
     CALLOC(BNLTE_low, NLINES, double *);
     CALLOC(BNLTE_upp, NLINES, double *);
     CALLOC(flagNLTE,  NLINES, short);
+    CALLOC(NLTE_departure_info, NLINES, NLTEDepartureInfo);
+    if(NLINES>0 && (BNLTE_low==NULL || BNLTE_upp==NULL ||
+                    flagNLTE==NULL || NLTE_departure_info==NULL))
+    {
+      FREE(BNLTE_low);
+      FREE(BNLTE_upp);
+      FREE(flagNLTE);
+      FREE(NLTE_departure_info);
+      return "Not enough memory for departure coefficients";
+    }
     for(line=0; line<NLINES; line++)  // Set all lines to LTE first
     {
       BNLTE_low[line]=LTE_b;
@@ -3644,11 +3779,21 @@ extern "C" char const * SME_DLL InputDepartureCoefficients(int n, void *arg[])
   CALLOC(BNLTE_low[line], NRHOX, double); // Allocate departure coefficient arrays
   CALLOC(BNLTE_upp[line], NRHOX, double);
 
+  bool invalid=false;
   for(im=0; im<NRHOX; im++)  // Copy departure coefficients
   {
     BNLTE_low[line][im]=*b++;
     BNLTE_upp[line][im]=*b++;
+    invalid=invalid || !isfinite(BNLTE_low[line][im]) || BNLTE_low[line][im]<=0. ||
+            !isfinite(BNLTE_upp[line][im]) || BNLTE_upp[line][im]<=0.;
   }
+  if(flagNLTE[line])
+    NLTE_depth_counts[NLTE_departure_info[line].depth_count]--;
+  else
+    NLTE_loaded_count++;
+  NLTE_depth_counts[NRHOX]++;
+  NLTE_bad_count+=int(invalid)-int(NLTE_departure_info[line].invalid);
+  NLTE_departure_info[line]={NRHOX, invalid};
   flagNLTE[line]=1;
   InvalidateALMAXLineOpacityReuse();
   InvalidatePreparedLineState();
@@ -3730,7 +3875,7 @@ extern "C" char const * SME_DLL GetNLTEflags(int n, void *arg[]) /* Get NLTE fla
 
   for(line=0; line<min(nlines, NLINES); line++)
   {
-    b[line]=flagNLTE[line];
+    b[line]=(line<allocated_NLTE_lines)?flagNLTE[line]:0;
   }
 
   return &OK_response;
@@ -3754,6 +3899,9 @@ extern "C" char const * SME_DLL ResetDepartureCoefficients(int n, void *arg[]) /
     }
   }
   FREE(flagNLTE);
+  FREE(NLTE_departure_info);
+  std::fill(NLTE_depth_counts, NLTE_depth_counts+MOSIZE+1, 0);
+  NLTE_loaded_count=NLTE_bad_count=0;
   FREE(BNLTE_low);
   FREE(BNLTE_upp);
   allocated_NLTE_lines=0;
@@ -8340,6 +8488,7 @@ extern "C" char const * SME_DLL GetNelec(int n, void *arg[])
 
 extern "C" char const * SME_DLL Transf(int n, void *arg[])
 {
+  ClearNLTEMode2Error();
 /*  THIS SUBROUTINE EXPLICITLY SOLVES THE TRANSFER EQUATION
     FOR A SET OF NODES ON THE STAR DISK. THE RESULTS ARE:
     AN ARRAY TABLE(WAVELENGTH) WITH SPECIFIC INTENSITIES
@@ -8404,6 +8553,7 @@ extern "C" char const * SME_DLL Transf(int n, void *arg[])
     return result;
   }
   if(ModelUsesTau() && !PrepareReferenceContinuumOpacity()) return result;
+  if(!ValidateNLTEMode2Coefficients()) return FinishNLTEMode2Call();
   if(!lineOPACITIES)
   {
     strncpy(result, "No memory has been allocated for storing line opacities", 511);
@@ -8642,6 +8792,11 @@ extern "C" char const * SME_DLL Transf(int n, void *arg[])
             delta_lambda=delta_lambda*1.5;
             OPMTRX(WW+delta_lambda, opacity_tot, opacity_cont,
                    source, source_cont, line, line); // Assess line contribution at a given offset
+            if(nlte_mode2_failed)
+            {
+              FinalizeHlinopWarnings();
+              return FinishNLTEMode2Call();
+            }
           }
           while(ALMAX[line]>EPS1);
           Wlim_left [line]=max(WW-delta_lambda,0.);
@@ -8770,13 +8925,13 @@ extern "C" char const * SME_DLL Transf(int n, void *arg[])
 
 //printf("New %g %g %g %g %g\n",TABLE[0],TABLE[1],TABLE[2],TABLE[3],TABLE[4]);
 
-  *((int *)arg[5])=NWL;
-
 //  getrusage(0, &r_usage);
 //  t_tot+=r_usage.ru_utime.tv_sec-t1;
 //  printf("Opacity time: %d, RT time: %d, Total:%d\n", t_op, t_rt, t_tot);
 
   FinalizeHlinopWarnings();
+  if(nlte_mode2_failed) return FinishNLTEMode2Call();
+  *((int *)arg[5])=NWL;
   return iret?"Not enough array length to store all the points":"";
 }
 
@@ -8844,6 +8999,7 @@ extern "C" char const * SME_DLL GetLineRange(int n, void *arg[]) /* Get importan
 
 extern "C" char const * SME_DLL ALMAXRange(int n, void *arg[]) /* Compute ALMAX and first-stage range */
 {
+  ClearNLTEMode2Error();
   int nlines, line, ncopy;
   double *a_almax, *a_range;
   double EPS1, WW, delta_lambda;
@@ -8885,6 +9041,7 @@ extern "C" char const * SME_DLL ALMAXRange(int n, void *arg[]) /* Compute ALMAX 
     return result;
   }
   if(ModelUsesTau() && !PrepareReferenceContinuumOpacity()) return result;
+  if(!ValidateNLTEMode2Coefficients()) return FinishNLTEMode2Call();
 
   if(n<4)
   {
@@ -8937,7 +9094,7 @@ extern "C" char const * SME_DLL ALMAXRange(int n, void *arg[]) /* Compute ALMAX 
     ALMAX[line]=0.;
   }
 
-  for(line=0; line<NLINES; line++)
+  for(line=0; line<NLINES && !nlte_mode2_failed; line++)
   {
     if(MARK[line]==-1)
     {
@@ -8950,10 +9107,22 @@ extern "C" char const * SME_DLL ALMAXRange(int n, void *arg[]) /* Compute ALMAX 
         OPMTRX(WW+delta_lambda, opacity_tot, opacity_cont,
                source, source_cont, line, line);
       }
-      while(ALMAX[line]>EPS1);
+      while(!nlte_mode2_failed && ALMAX[line]>EPS1);
       Wlim_left [line]=max(WW-delta_lambda, 0.);
       Wlim_right[line]=min(WW+delta_lambda, 2000000.);
     }
+  }
+
+  FREE(ENL4);
+  FREE(ENU4);
+  FREE(EXCUP);
+  FREE(XMASS);
+  FREE(YABUND);
+
+  if(nlte_mode2_failed)
+  {
+    FinalizeHlinopWarnings();
+    return FinishNLTEMode2Call();
   }
 
   for(line=0; line<ncopy; line++)
@@ -8978,11 +9147,6 @@ extern "C" char const * SME_DLL ALMAXRange(int n, void *arg[]) /* Compute ALMAX 
 
   BuildActiveLineIndex();
 
-  FREE(ENL4);
-  FREE(ENU4);
-  FREE(EXCUP);
-  FREE(XMASS);
-  FREE(YABUND);
 
   almax_lineop_generation=lineop_physics_generation;
   almax_lineop_nlines=NLINES;
@@ -8997,6 +9161,7 @@ extern "C" char const * SME_DLL ALMAXRange(int n, void *arg[]) /* Compute ALMAX 
 
 extern "C" char const * SME_DLL CentralDepth(int n, void *arg[])
 {
+  ClearNLTEMode2Error();
 /*  THIS SUBROUTINE EXPLICITLY SOLVES THE TRANSFER EQUATION
     FOR A SET OF NODES ON THE STAR DISK IN THE CENTERS OF SPETRAL
     LINES. THE RESULTS ARE SPECIFIC INTENSITIES
@@ -9049,6 +9214,7 @@ extern "C" char const * SME_DLL CentralDepth(int n, void *arg[])
     return result;
   }
   if(ModelUsesTau() && !PrepareReferenceContinuumOpacity()) return result;
+  if(!ValidateNLTEMode2Coefficients()) return FinishNLTEMode2Call();
 
   if(RejectUnpreparedLineState("CentralDepth")) return result;
 
@@ -9120,6 +9286,7 @@ extern "C" char const * SME_DLL CentralDepth(int n, void *arg[])
   {
     FC=0.0;
     CENTERINTG(MU, NMU, line, TBL, TBC);
+    if(nlte_mode2_failed) break;
 //    printf("%d %d %10.3g %10.3g %10.3g %10.3g %10.3g %10.3g %10.3g\n",
 //    line,NMU,TBL[0],TBL[1],TBL[2],TBL[3],TBL[4],TBL[5],TBL[6]);
 
@@ -9139,6 +9306,7 @@ extern "C" char const * SME_DLL CentralDepth(int n, void *arg[])
 //  FREE(ENL4);
 
   FinalizeHlinopWarnings();
+  if(nlte_mode2_failed) return FinishNLTEMode2Call();
   return &OK_response;
 }
 
@@ -9215,6 +9383,7 @@ int RKINTS_sph(double rhox[][2*MOSIZE], int NMU, int IMU_REF,
         OPMTRX(WL[IWL], opacity_tot, opacity_cont,
                source, source_cont, 0, NLINES-1);
       }
+      if(nlte_mode2_failed) return 1;
 
       for(ray=0;ray<NMU;ray++)
       {
@@ -9254,6 +9423,7 @@ int RKINTS_sph(double rhox[][2*MOSIZE], int NMU, int IMU_REF,
   WL[0]=WFIRST;
   OPMTRX(WFIRST, opacity_tot, opacity_cont,
          source, source_cont, 0, NLINES-1);
+  if(nlte_mode2_failed) return 1;
   for(ray=0;ray<NMU;ray++)
   {
     IMU=ray_order[ray];
@@ -9294,6 +9464,7 @@ int RKINTS_sph(double rhox[][2*MOSIZE], int NMU, int IMU_REF,
 
       OPMTRX(WL[IWL], opacity_tot, opacity_cont,
              source, source_cont, 0, NLINES-1);
+      if(nlte_mode2_failed) return 1;
       if(Wlim_right[line]>WL[IWL] && WLCENT[line]<=WL[IWL] &&
         ALMAX[line]<EPS1) Wlim_right[line]=WL[IWL];
       if(Wlim_left[line]<WL[IWL] && WLCENT[line]>WL[IWL] &&
@@ -9328,6 +9499,7 @@ int RKINTS_sph(double rhox[][2*MOSIZE], int NMU, int IMU_REF,
 
       OPMTRX(WL[IWL], opacity_tot, opacity_cont,
              source, source_cont, 0, NLINES-1);
+      if(nlte_mode2_failed) return 1;
       if(Wlim_right[line]>WL[IWL] && WLCENT[line]<=WL[IWL] &&
         ALMAX[line]<EPS1) Wlim_right[line]=WL[IWL];
       if(Wlim_left[line]<WL[IWL] && WLCENT[line]>WL[IWL] &&
@@ -9364,6 +9536,7 @@ int RKINTS_sph(double rhox[][2*MOSIZE], int NMU, int IMU_REF,
   if(IWL>NWSIZE-1) return 1;
   WL[IWL]=WLAST;
   OPMTRX(WL[IWL], opacity_tot, opacity_cont, source, source_cont, 0, NLINES-1);
+  if(nlte_mode2_failed) return 1;
   for(ray=0;ray<NMU;ray++)
   {
     IMU=ray_order[ray];
@@ -9407,6 +9580,7 @@ int RKINTS_sph(double rhox[][2*MOSIZE], int NMU, int IMU_REF,
 
     OPMTRX(WL[IWL], opacity_tot, opacity_cont,
            source, source_cont, line_first, line_last);
+    if(nlte_mode2_failed) return 1;
     for(ray=0;ray<NMU;ray++)
     {
       IMU=ray_order[ray];
@@ -9546,6 +9720,7 @@ static void EvaluatePlaneParallelBatchedRKINTSGeneration(
     else
       OPMTRX(wave[iwl], opacity_tot, opacity_cont, source, source_cont,
              0, NLINES-1);
+    if(nlte_mode2_failed) return;
 
     TBINTG(NMU, rhox, opacity_tot, source, &table[(size_t)iwl*NMU]);
     TBINTG(NMU, rhox, opacity_cont, source_cont,
@@ -9586,6 +9761,7 @@ static void EvaluateSphericalBatchedRKINTSGeneration(
     else
       OPMTRX(wave[iwl], opacity_tot, opacity_cont, source, source_cont,
              0, NLINES-1);
+    if(nlte_mode2_failed) return;
 
     for(ray=0; ray<context->nmu; ray++)
     {
@@ -9647,6 +9823,7 @@ static int RunBatchedAdaptiveRKINTS(
 
   if((int)node_wave.size()>NWSIZE) return 1;
   evaluator(evaluator_context, node_wave, node_table, node_continuum);
+  if(nlte_mode2_failed) return 1;
   if(TimingIsActive())
   {
     timing_stats.adaptive_generations++;
@@ -9671,6 +9848,7 @@ static int RunBatchedAdaptiveRKINTS(
 
     evaluator(evaluator_context, generation_wave, generation_table,
               generation_continuum);
+    if(nlte_mode2_failed) return 1;
     if(TimingIsActive())
     {
       timing_stats.adaptive_generations++;
@@ -9810,6 +9988,7 @@ int RKINTS(double *rhox, int NMU, int IMU_REF, double EPS1, double EPS2,
     if(!long_continuum)
     {
       OPMTRX(WFIRST, opacity_tot, opacity_cont, source, source_cont, 0, NLINES-1);
+      if(nlte_mode2_failed) return 1;
       TBINTG(NMU, rhox, opacity_cont, source_cont, FCBLUE);
     }
 
@@ -9835,6 +10014,7 @@ int RKINTS(double *rhox, int NMU, int IMU_REF, double EPS1, double EPS2,
         OPMTRX(WL[IWL], opacity_tot, opacity_cont, source, source_cont,
                line_first, line_last);
       }
+      if(nlte_mode2_failed) return 1;
       TBINTG(NMU, rhox, opacity_tot, source, TABLE+IWL*NMU);
       if(long_continuum)
       {
@@ -9842,6 +10022,7 @@ int RKINTS(double *rhox, int NMU, int IMU_REF, double EPS1, double EPS2,
       }
     }
     OPMTRX(WLAST, opacity_tot, opacity_cont, source, source_cont, 0, NLINES-1);
+    if(nlte_mode2_failed) return 1;
     TBINTG(NMU, rhox, opacity_cont, source_cont, FCRED);
 //    getrusage(0, &r_usage);
 //    t_tot+=r_usage.ru_utime.tv_sec-t1;
@@ -9889,6 +10070,7 @@ int RKINTS(double *rhox, int NMU, int IMU_REF, double EPS1, double EPS2,
 
   WL[0]=WFIRST;
   OPMTRX(WFIRST, opacity_tot, opacity_cont, source, source_cont, 0, NLINES-1);
+  if(nlte_mode2_failed) return 1;
 
   TBINTG(NMU, rhox, opacity_tot, source, TABLE);
   TBINTG(NMU, rhox, opacity_cont, source_cont, FCBLUE);
@@ -9908,6 +10090,7 @@ int RKINTS(double *rhox, int NMU, int IMU_REF, double EPS1, double EPS2,
 // Add one point between the previous point and the next line center
       WL[IWL]=(WW+WL[IWL-1])*0.5; // Half-way between the next line center and the previous wavelength point
       OPMTRX(WL[IWL], opacity_tot, opacity_cont, source, source_cont, 0, NLINES-1);
+      if(nlte_mode2_failed) return 1;
       if(Wlim_right[line]>WL[IWL] && WLCENT[line]<=WL[IWL] &&
         ALMAX[line]<EPS1) Wlim_right[line]=WL[IWL];
       if(Wlim_left[line]<WL[IWL] && WLCENT[line]>WL[IWL] &&
@@ -9924,6 +10107,7 @@ int RKINTS(double *rhox, int NMU, int IMU_REF, double EPS1, double EPS2,
       if(IWL>NWSIZE-1) return 1;
       WL[IWL]=WW;                 // Smack in the next line center
       OPMTRX(WL[IWL], opacity_tot, opacity_cont, source, source_cont, 0, NLINES-1);
+      if(nlte_mode2_failed) return 1;
       if(Wlim_right[line]>WL[IWL] && WLCENT[line]<=WL[IWL] &&
         ALMAX[line]<EPS1) Wlim_right[line]=WL[IWL];
       if(Wlim_left[line]<WL[IWL] && WLCENT[line]>WL[IWL] &&
@@ -9951,6 +10135,7 @@ int RKINTS(double *rhox, int NMU, int IMU_REF, double EPS1, double EPS2,
   if(IWL>NWSIZE-1) return 1;
   WL[IWL]=WLAST;
   OPMTRX(WL[IWL], opacity_tot, opacity_cont, source, source_cont, 0, NLINES-1);
+  if(nlte_mode2_failed) return 1;
   TBINTG(NMU, rhox, opacity_tot, source, TABLE+IWL*NMU);
   debug_print=1;
   TBINTG(NMU, rhox, opacity_cont, source_cont, FCRED);
@@ -9988,6 +10173,7 @@ int RKINTS(double *rhox, int NMU, int IMU_REF, double EPS1, double EPS2,
 
     OPMTRX(WL[IWL], opacity_tot, opacity_cont, source, source_cont,
            line_first, line_last);
+    if(nlte_mode2_failed) return 1;
 
     TBINTG(NMU, rhox, opacity_tot, source, TABLE+IWL*NMU);
     if(long_continuum)
@@ -10579,6 +10765,7 @@ void TBINTG(int Nmu, double rhox[], double opacity[], double source[],
 
 extern "C" char const * SME_DLL Contribution_functions(int n, void *arg[])
 {
+  ClearNLTEMode2Error();
 /*  This subroutine computes the contribution functions for all wavelengths
     and mu angles by returning the amount of intensity that reaches the surface
     from every atmospheric layer.
@@ -10636,6 +10823,7 @@ extern "C" char const * SME_DLL Contribution_functions(int n, void *arg[])
     return result;
   }
   if(ModelUsesTau() && !PrepareReferenceContinuumOpacity()) return result;
+  if(!ValidateNLTEMode2Coefficients()) return FinishNLTEMode2Call();
 
   if(RejectUnpreparedLineState("Contribution_functions")) return result;
 
@@ -10750,12 +10938,12 @@ extern "C" char const * SME_DLL Contribution_functions(int n, void *arg[])
 //  printf("1) NWL=%d, NWSIZE=%d, keep_lineop=%d\n",NWL,NWSIZE,keep_lineop);
   }
 
-  *((int *)arg[5])=NWL;
-
 //  getrusage(0, &r_usage);
 //  t_tot+=r_usage.ru_utime.tv_sec-t1;
 //  printf("Opacity time: %d, RT time: %d, Total:%d\n", t_op, t_rt, t_tot);
 
+  if(nlte_mode2_failed) return FinishNLTEMode2Call();
+  *((int *)arg[5])=NWL;
   return iret?"Not enough array length to store all the points":"";
 }
 
@@ -10816,6 +11004,7 @@ int Contrib_SPH(double rhox[][2*MOSIZE], int NMU, int NRHOXs[], double EPS1, dou
     {
       OPMTRX(WL[IWL], opacity_tot, opacity_cont,
              source, source_cont, 0, NLINES-1);
+      if(nlte_mode2_failed) return 1;
 
       for(ray=0; ray<NMU; ray++)
       {
@@ -10880,6 +11069,7 @@ int Contrib_PP(double *rhox, int NMU, double EPS1, double EPS2,
     for(IWL=0; IWL<NWL; IWL++)
     {
       OPMTRX(WL[IWL], opacity_tot, opacity_cont, source, source_cont, line_first, line_last);
+      if(nlte_mode2_failed) return 1;
       Contrib_Intens_PP(NMU, rhox, opacity_tot, source, TABLE+IWL*NMU*NRHOX);
       if(long_continuum)
       {
@@ -11120,6 +11310,7 @@ void CENTERINTG(double *MU, int NMU, int LINE, double *TBL, double *TBC)
   }
 
   OPMTRX1(opacity_tot, opacity_cont, source, source_cont, LINE);
+  if(nlte_mode2_failed) return;
   TBINTG(NMU, rhox, opacity_tot,  source,      TBL);
   TBINTG(NMU, rhox, opacity_cont, source_cont, TBC);
 }
@@ -11128,6 +11319,7 @@ void CENTERINTG(double *MU, int NMU, int LINE, double *TBL, double *TBC)
 
 extern "C" char const * SME_DLL GetLineOpacity(int n, void *arg[]) /* Returns specific line opacity */
 {
+  ClearNLTEMode2Error();
   int MOTYPE_orig;
   short i, j, nrhox;
   double *a1, *a2, *a3, *a4, *a5, WAVE, *XK, *XC, *SRC, *SRC_CONT,
@@ -11148,6 +11340,7 @@ extern "C" char const * SME_DLL GetLineOpacity(int n, void *arg[]) /* Returns sp
   }
   if(LoadContinuumOpacityTables()!=&OK_response) return result;
   if(ModelUsesTau() && !PrepareReferenceContinuumOpacity()) return result;
+  if(!ValidateNLTEMode2Coefficients()) return FinishNLTEMode2Call();
   WAVE=*(double *)arg[0];  /* Wavelength */
   i=*(short *)arg[1];      /* Length of IDL opacity array */
   nrhox=min(NRHOX, i);
@@ -11169,14 +11362,14 @@ extern "C" char const * SME_DLL GetLineOpacity(int n, void *arg[]) /* Returns sp
 
   AutoIonization();
   OPMTRX(WAVE, XK, XC, SRC, SRC_CONT, 0, NLINES-1);
-  if(continuum_scattering_source_mode && ModelIsSpherical())
+  if(!nlte_mode2_failed && continuum_scattering_source_mode && ModelIsSpherical())
   {
     MOTYPE=MOTYPE_orig;
     CONTINUUM_SCATTERING_SOURCE(WAVE, JBAR_GEOM, SRC_CONT_GEOM);
     MOTYPE=-1;
   }
 
-  for(i=0; i<nrhox; i++)
+  for(i=0; !nlte_mode2_failed && i<nrhox; i++)
   {
     a1[i]=XK[i];
     a2[i]=XC[i];
@@ -11186,7 +11379,8 @@ extern "C" char const * SME_DLL GetLineOpacity(int n, void *arg[]) /* Returns sp
   }
   /* This function also serves the continuum, which needs no line data.  So it
    * does not refuse; the two line-dependent outputs are NaN instead. */
-  if(!line_state_prepared) for(i=0; i<nrhox; i++) a1[i]=a4[i]=NAN;
+  if(!nlte_mode2_failed && !line_state_prepared)
+    for(i=0; i<nrhox; i++) a1[i]=a4[i]=NAN;
 
   FREE(XK);
   FREE(XC);
@@ -11195,6 +11389,7 @@ extern "C" char const * SME_DLL GetLineOpacity(int n, void *arg[]) /* Returns sp
   FREE(SRC_CONT_GEOM);
 
   MOTYPE=MOTYPE_orig;
+  if(nlte_mode2_failed) return FinishNLTEMode2Call();
   return &OK_response;
 }
 
@@ -11536,7 +11731,6 @@ static void OPMTRXIndexed(double WAVE, double *XK, double *XC,
 void OPMTRX(double WAVE, double *XK, double *XC, double *source_line,
             double *source_cont, int LINE_START, int LINE_FINISH)
 {
-  ScopedTimingCounter timing_counter(&timing_stats.opmtrx_sec, &timing_stats.opmtrx_calls);
 /*
    THIS FUNCTION CALCULATES THE OPACITY OR OPACITY RATIO (OPACWL/OPACSTD)
    PER GRAMM OF STELLAR MATER (CM**2/GM) PER ANGSTROEM AT DEPTH #IM
@@ -11600,6 +11794,7 @@ void OPMTRX(double WAVE, double *XK, double *XC, double *source_line,
   short use_continuum_scattering_source=0;
   short use_line_inclusive_scattering_source=0;
   int i_cont;
+
   int LINE, line_iter, use_candidate_list=0, use_active_span=0;
   int active_lo=0, active_hi=0, candidate_count=0;
 
@@ -11656,7 +11851,7 @@ void OPMTRX(double WAVE, double *XK, double *XC, double *source_line,
       CONTINUUM_SCATTERING_SOURCE(WAVE, scattering_j, scattering_source);
       use_continuum_scattering_source=1;
     }
-    else if(!initNLTE)
+    else
       use_line_inclusive_scattering_source=1;
   }
   for(ITAU=0; ITAU<NRHOX; ITAU++)
@@ -11698,10 +11893,16 @@ void OPMTRX(double WAVE, double *XK, double *XC, double *source_line,
 
       if(initNLTE)                          // NLTE correction
       {
-        XNLTE=BNLTE_low[LINE][ITAU]/(EHNUKT-1.                                         )*
-                                    (EHNUKT-BNLTE_upp[LINE][ITAU]/BNLTE_low[LINE][ITAU]);
-        SRC_line=CONWL5/                    // NLTE source function for line
-                 (BNLTE_low[LINE][ITAU]/BNLTE_upp[LINE][ITAU]*EHNUKT-1.);
+        if(use_line_inclusive_scattering_source)
+          XNLTE=NLTEMode2LineOpacityFactor(BNLTE_low[LINE][ITAU],
+                                          BNLTE_upp[LINE][ITAU], EHNUKT);
+        else
+        {
+          XNLTE=BNLTE_low[LINE][ITAU]/(EHNUKT-1.                                         )*
+                                      (EHNUKT-BNLTE_upp[LINE][ITAU]/BNLTE_low[LINE][ITAU]);
+          SRC_line=CONWL5/                    // NLTE source function for line
+                   (BNLTE_low[LINE][ITAU]/BNLTE_upp[LINE][ITAU]*EHNUKT-1.);
+        }
       }
 
       if(!strncmp(spname+8*LINE, "H ", 2))  // This is a hydrogen line
@@ -11734,8 +11935,12 @@ void OPMTRX(double WAVE, double *XK, double *XC, double *source_line,
         ALINE1=aline1*LINEOP[ITAU][LINE]*wave*wave;
         if(initNLTE)
         {
-          ALINE1*=XNLTE;  // NLTE correction to the line opacity
-          source_line[ITAU]+=ALINE1*SRC_line;
+          /* The mode-2 emissivity stays finite when line opacity vanishes. */
+          if(use_line_inclusive_scattering_source)
+            source_line[ITAU]+=(ALINE1*SRC_cont)*BNLTE_upp[LINE][ITAU];
+          ALINE1*=XNLTE;
+          if(!use_line_inclusive_scattering_source)
+            source_line[ITAU]+=ALINE1*SRC_line;
         }
 //        if(fabs(wave-wlcent) < 0.01)
 //        {
@@ -11850,8 +12055,12 @@ void OPMTRX(double WAVE, double *XK, double *XC, double *source_line,
         ALINE1=VOIGT*LINEOP[ITAU][LINE];
         if(initNLTE)
         {
-          ALINE1*=XNLTE;  // NLTE correction to the line opacity
-          source_line[ITAU]+=ALINE1*SRC_line;
+          /* The mode-2 emissivity stays finite when line opacity vanishes. */
+          if(use_line_inclusive_scattering_source)
+            source_line[ITAU]+=(ALINE1*SRC_cont)*BNLTE_upp[LINE][ITAU];
+          ALINE1*=XNLTE;
+          if(!use_line_inclusive_scattering_source)
+            source_line[ITAU]+=ALINE1*SRC_line;
         }
         if(ALINE1/OPCON>ALMAX[LINE]) ALMAX[LINE]=ALINE1/OPCON;
       }
@@ -11885,7 +12094,14 @@ void OPMTRX(double WAVE, double *XK, double *XC, double *source_line,
       XC[ITAU]=OPCON;
 //      printf("%d %d %g %g\n",ONE_LINE,ITAU, ALINE, OPCON);
     }
-    if(initNLTE) source_line[ITAU]=(source_line[ITAU]+OPCON*SRC_cont)/(ALINE+OPCON);
+    if(initNLTE && use_line_inclusive_scattering_source)
+    {
+      source_line[ITAU]=NLTEMode2ThermalSource(source_line[ITAU], ALINE,
+                                               OPCON, SRC_cont, WAVE, ITAU);
+      if(nlte_mode2_failed) return;
+    }
+    else if(initNLTE)
+      source_line[ITAU]=(source_line[ITAU]+OPCON*SRC_cont)/(ALINE+OPCON);
   }
   if(use_line_inclusive_scattering_source)
   {
@@ -11901,12 +12117,29 @@ void OPMTRX(double WAVE, double *XK, double *XC, double *source_line,
     /* Keep mode 2's continuum J on the same geometry as the line solve. */
     SolveScatteringSourceGeometry(RHOX, cont_kappa, cont_sigma, cont_chi,
                                   planck_source, NRHOX, scattering_j,
-                                  scattering_source);
+                                  scattering_source, WAVE);
+    if(nlte_mode2_failed) return;
     for(ITAU=0; ITAU<NRHOX; ITAU++) source_cont[ITAU]=scattering_source[ITAU];
     SolveScatteringSourceGeometry(RHOX, total_kappa, cont_sigma, total_chi,
-                                  planck_source, NRHOX, scattering_j,
-                                  scattering_source);
-    for(ITAU=0; ITAU<NRHOX; ITAU++) source_line[ITAU]=scattering_source[ITAU];
+                                  initNLTE?source_line:planck_source,
+                                  NRHOX, scattering_j,
+                                  scattering_source, WAVE);
+    if(nlte_mode2_failed) return;
+    for(ITAU=0; ITAU<NRHOX; ITAU++)
+    {
+      if(initNLTE && (!isfinite(scattering_source[ITAU]) ||
+                      scattering_source[ITAU]<0.))
+      {
+        SetNLTEMode2Error("total scattering source", scattering_source[ITAU], WAVE, ITAU);
+        return;
+      }
+      if(initNLTE && (!isfinite(source_cont[ITAU]) || source_cont[ITAU]<0.))
+      {
+        SetNLTEMode2Error("continuum scattering source", source_cont[ITAU], WAVE, ITAU);
+        return;
+      }
+      source_line[ITAU]=scattering_source[ITAU];
+    }
   }
 //  getrusage(0, &r_usage);
 //  t_op+=r_usage.ru_utime.tv_sec-t1;
@@ -12006,7 +12239,7 @@ void OPMTRX1(double *XK, double *XC, double *source_line,
       CONTINUUM_SCATTERING_SOURCE(wave, scattering_j, scattering_source);
       use_continuum_scattering_source=1;
     }
-    else if(!initNLTE)
+    else
       use_line_inclusive_scattering_source=1;
   }
   for(ITAU=0; ITAU<NRHOX; ITAU++)
@@ -12023,10 +12256,16 @@ void OPMTRX1(double *XK, double *XC, double *source_line,
     {
       source_cont[ITAU]=use_continuum_scattering_source?scattering_source[ITAU]:SRC_cont;
       source_line[ITAU]=0.;
-      XNLTE=BNLTE_low[LINE][ITAU]/(EHNUKT-1.                                         )*
-                                  (EHNUKT-BNLTE_upp[LINE][ITAU]/BNLTE_low[LINE][ITAU]);
-      SRC_line=CONWL5/                    // NLTE source function for line
-               (BNLTE_low[LINE][ITAU]/BNLTE_upp[LINE][ITAU]*EHNUKT-1.);
+      if(use_line_inclusive_scattering_source)
+        XNLTE=NLTEMode2LineOpacityFactor(BNLTE_low[LINE][ITAU],
+                                        BNLTE_upp[LINE][ITAU], EHNUKT);
+      else
+      {
+        XNLTE=BNLTE_low[LINE][ITAU]/(EHNUKT-1.                                         )*
+                                    (EHNUKT-BNLTE_upp[LINE][ITAU]/BNLTE_low[LINE][ITAU]);
+        SRC_line=CONWL5/                    // NLTE source function for line
+                 (BNLTE_low[LINE][ITAU]/BNLTE_upp[LINE][ITAU]*EHNUKT-1.);
+      }
     }
     else
     {
@@ -12056,8 +12295,13 @@ void OPMTRX1(double *XK, double *XC, double *source_line,
       ALINE1=aline1*LINEOP[ITAU][LINE]*wave*wave;
       if(initNLTE)
       {
-        ALINE1*=XNLTE;  // NLTE correction to the line opacity
-        source_line[ITAU]=ALINE1*SRC_line;
+        if(use_line_inclusive_scattering_source)
+          source_line[ITAU]=(ALINE1*SRC_cont)*BNLTE_upp[LINE][ITAU];
+        ALINE1*=XNLTE;
+        if(!use_line_inclusive_scattering_source)
+          source_line[ITAU]=ALINE1*SRC_line;
+        else
+          ALINE=ALINE1;
       }
     }
     else   // Non-hydrogen line
@@ -12100,8 +12344,11 @@ void OPMTRX1(double *XK, double *XC, double *source_line,
       ALINE1=VOIGT*LINEOP[ITAU][LINE];
       if(initNLTE)
       {
-        ALINE1*=XNLTE;  // NLTE correction to the line opacity
-        source_line[ITAU]=ALINE1*SRC_line;
+        if(use_line_inclusive_scattering_source)
+          source_line[ITAU]=(ALINE1*SRC_cont)*BNLTE_upp[LINE][ITAU];
+        ALINE1*=XNLTE;
+        if(!use_line_inclusive_scattering_source)
+          source_line[ITAU]=ALINE1*SRC_line;
       }
       ALINE=ALINE1;
 //        printf("%d %d %10.8g %10.8g %10.8g %10.8g\n"
@@ -12126,7 +12373,14 @@ void OPMTRX1(double *XK, double *XC, double *source_line,
       XC[ITAU]=OPCON;
 //      printf("%d %d %g %g\n",LINE,ITAU, ALINE, OPCON);
     }
-    if(initNLTE) source_line[ITAU]=(source_line[ITAU]+OPCON*SRC_cont)/(ALINE+OPCON);
+    if(initNLTE && use_line_inclusive_scattering_source)
+    {
+      source_line[ITAU]=NLTEMode2ThermalSource(source_line[ITAU], ALINE,
+                                               OPCON, SRC_cont, wave, ITAU);
+      if(nlte_mode2_failed) return;
+    }
+    else if(initNLTE)
+      source_line[ITAU]=(source_line[ITAU]+OPCON*SRC_cont)/(ALINE+OPCON);
     line_absorption[ITAU]=ALINE;
   }
   if(use_line_inclusive_scattering_source)
@@ -12142,12 +12396,29 @@ void OPMTRX1(double *XK, double *XC, double *source_line,
     }
     SolveScatteringSourceGeometry(RHOX, cont_kappa, cont_sigma, cont_chi,
                                   planck_source, NRHOX, scattering_j,
-                                  scattering_source);
+                                  scattering_source, wave);
+    if(nlte_mode2_failed) return;
     for(ITAU=0; ITAU<NRHOX; ITAU++) source_cont[ITAU]=scattering_source[ITAU];
     SolveScatteringSourceGeometry(RHOX, total_kappa, cont_sigma, total_chi,
-                                  planck_source, NRHOX, scattering_j,
-                                  scattering_source);
-    for(ITAU=0; ITAU<NRHOX; ITAU++) source_line[ITAU]=scattering_source[ITAU];
+                                  initNLTE?source_line:planck_source,
+                                  NRHOX, scattering_j,
+                                  scattering_source, wave);
+    if(nlte_mode2_failed) return;
+    for(ITAU=0; ITAU<NRHOX; ITAU++)
+    {
+      if(initNLTE && (!isfinite(scattering_source[ITAU]) ||
+                      scattering_source[ITAU]<0.))
+      {
+        SetNLTEMode2Error("total scattering source", scattering_source[ITAU], wave, ITAU);
+        return;
+      }
+      if(initNLTE && (!isfinite(source_cont[ITAU]) || source_cont[ITAU]<0.))
+      {
+        SetNLTEMode2Error("continuum scattering source", source_cont[ITAU], wave, ITAU);
+        return;
+      }
+      source_line[ITAU]=scattering_source[ITAU];
+    }
   }
 //  getrusage(0, &r_usage);
 //  t_op+=r_usage.ru_utime.tv_sec-t1;
