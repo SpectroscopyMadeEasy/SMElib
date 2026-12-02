@@ -97,13 +97,10 @@ new option is off by default.
 ### Added
 - `SetHydrogenTB09(mode, dlo, dhi, path)` and `GetHydrogenTB09Mode()`:
   optional blending of the Balmer profiles H10-H22 from Stehle & Hutcheon
-  (1999) with those of Tremblay & Bergeron (2009, ApJ 696, 1755), which
-  include the non-ideal (Hummer & Mihalas critical field) cut of the proton
-  microfield and are computed 0.5-1.5 dex beyond Stehle's last density (the
-  Inglis-Teller limit). The TB09 weight rises as 3t^2 - 2t^3 from `dlo` dex
+  (1999) with those of Tremblay & Bergeron (2009, ApJ 696, 1755) at high
+  densities. The TB09 weight rises as 3t^2 - 2t^3 from `dlo` dex
   below each line's last tabulated Stehle density to `dhi` dex below it
-  (defaults 2.0 and 1.5, the values that fitted H10-H22 in metal-poor dwarfs
-  and DESI turnoff stars best). The TB09 table is read as distributed with
+  (defaults 2.0 and 1.5). The TB09 table is read as distributed with
   SYNSPEC (`data/tremblay.dat`, unchanged); it is not distributed with
   SMElib: download it with the TLUSTY 208 / SYNSPEC 54 package
   (https://www.as.arizona.edu/~hubeny/tlusty208-package/tl208-s54.tar.gz,
@@ -111,8 +108,7 @@ new option is off by default.
   (https://warwick.ac.uk/fac/sci/physics/research/astro/people/tremblay/modelgrids/),
   cite Tremblay & Bergeron (2009), and pass its path (default
   `<data directory>/tremblay.dat`). A missing table, a file in another
-  format or an invalid window is returned as an error. Meant to be used with the
-  charged-perturber occupation probability (`SetHydrogenOccupation`).
+  format or an invalid window is returned as an error.
 - External hlinop: the blending (`HLINOP_SET_TB09`), which reads
   `tremblay.dat` directly, and its tests (submodule update).
 
@@ -125,9 +121,8 @@ without Stehle tables (Brackett, Balmer n_up > 30) change much more (the
 equivalent width of Br11 halves; the earlier profiles of these lines had
 areas of 1.7-2.1). `SetHydrogenProfileMode(0)` restores the earlier profiles.
 The line-range fix for hydrogen lines changes default spectra by at most
-7e-4 in normalized flux in the tests. Two new options are off by default and
-leave default results unchanged: occupation probabilities of H I levels
-(`SetHydrogenOccupation`) and the wavelength medium (`SetWavelengthMedium`).
+7e-4 in normalized flux in the tests. New options are off by default and leave default results
+unchanged, among them the wavelength medium (`SetWavelengthMedium`).
 The hydrogen-line code is now the git submodule `external/hlinop`: clone with
 `--recursive` or run `git submodule update --init`.
 
@@ -178,33 +173,19 @@ The hydrogen-line code is now the git submodule `external/hlinop`: clone with
 ### Added
 - `SetHydrogenProfileMode(mode)` and `GetHydrogenProfileMode()`: 1 = convolved
   hydrogen line profiles (default), 0 = the earlier profiles.
-- Occupation probabilities of H I levels (Hummer & Mihalas 1988, charged
-  perturbers as in Hubeny, Hummer & Lanz 1994), off by default:
-  `SetHydrogenOccupation(mode, neutral_scale)` and
-  `GetHydrogenOccupationMode()`. With mode 1, hydrogen line opacities are
-  multiplied by w(n_up) U/Z (populations with w), tabulated profiles are cut
-  at the series limit, and the dissolved-level (pseudo-continuum) absorption
-  below the bound-free edges of n = 1-8 is added to Kurucz's HOP, in LTE as
-  HOP and at HOP's edges, so that nothing is counted twice. `neutral_scale`
-  scales the Hummer & Mihalas neutral-perturber term (0 = off, the default).
-  The physics is in external/hlinop (hbop.f: HBOP_LEVELS, HBOP_BF_DISSOLVED).
-  Checked against the analysis code of the hydrogen-line study (HD 84937,
-  3660.8-3680 A): with that code's profiles above each line's last tabulated
-  Stehle density, the R, N and I spectra are reproduced to a median of 1e-4
-  to 3e-4 in normalized flux.
 - `SetWavelengthMedium("air"|"vac")` and `GetWavelengthMedium()`: the medium
   of the wavelengths given to SMElib (air above 2000 A as VALD, or vacuum).
   When it is set, the continuous opacities take wavelengths in that medium
   (bound-free edges, e.g. the Balmer edge, at their true positions; with air
   wavelengths they were 1 A too red at the Balmer limit and about 2 A at the
-  Paschen limit), and so do the series limits, cuts and dissolved levels of
-  the hydrogen-line code (HLINOP_SET_MEDIUM). If it is not called, the
+  Paschen limit), and so does the
+  hydrogen-line code (HLINOP_SET_MEDIUM). If it is not called, the
   earlier behaviour is kept (continuum as vacuum, hydrogen lines as air
   above 2000 A). The same lines and grid in air and in vacuum give the same
   spectrum to 1.4e-4 in normalized flux.
 - Tests: `test/test_hydrogen_lines.py` (both profile modes, HLINOP fallback
   warnings, no Fortran table messages on stdout),
-  `test/test_hydrogen_line_range.py`, `test/test_hydrogen_occupation.py`,
+  `test/test_hydrogen_line_range.py`,
   `test/test_wavelength_medium.py`.
 
 ### Maintenance

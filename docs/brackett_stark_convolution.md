@@ -14,7 +14,7 @@ export PYSME_H_STARK_CONVOLUTION=convolution
 Only the value `convolution` enables the new path.
 An unset variable or the value `legacy` selects the historical profile.
 
-The switch does not affect lower Brackett lines, other hydrogen series, EOS, occupation probabilities, or continuum opacity.
+The switch does not affect lower Brackett lines, other hydrogen series, EOS, or continuum opacity.
 
 ## Construction
 
