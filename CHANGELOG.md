@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Added
+- Continuum scattering mode 2 now works with NLTE departure coefficients. If a
+  loaded coefficient or the thermal source at some depth is not usable, the call
+  returns an error naming the wavelength and depth. The new
+  `GetContinuumScatteringCapabilities` export reports `LTE,NLTE`.
 - Spherical transfer on a reference optical-depth scale (SPH+TAU), through the
   new `InputModelEx` interface; `GetModelInputCapabilities` lists the supported
   geometry and depth-scale combinations. `InputModel` keeps its meaning (`SPH`

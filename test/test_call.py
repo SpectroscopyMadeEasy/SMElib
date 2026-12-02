@@ -56,6 +56,10 @@ def test_continuum_scattering_source_mode_api(dll):
     dll.SetContinuumScatteringSourceMode(0)
 
 
+def test_continuum_scattering_capabilities(dll):
+    assert dll.GetContinuumScatteringCapabilities() == "LTE,NLTE"
+
+
 def test_continuum_scattering_source_mode_1_deprecation_warning(libfile):
     code = r"""
 import ctypes

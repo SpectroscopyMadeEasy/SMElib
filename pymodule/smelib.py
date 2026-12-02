@@ -140,6 +140,10 @@ class SME_DLL:
         """Set scattering source mode: 0=Planck, 1=continuum-only J, 2=line-inclusive J."""
         _smelib.SetContinuumScatteringSourceMode(int(mode))
 
+    def GetContinuumScatteringCapabilities(self):
+        """Return continuum-scattering source regimes supported by SMElib."""
+        return _smelib.GetContinuumScatteringCapabilities()
+
     def ScatteringFeautrierGreyTest(self, epsilon, tau_max, ndepth=128):
         """Return the surface (J/B, S/B) for the mode-2 grey diagnostic."""
         return _smelib.ScatteringFeautrierGreyTest(float(epsilon), float(tau_max), int(ndepth))

@@ -1092,6 +1092,13 @@ static PyObject *smelib_GetModelInputCapabilities(PyObject *self, PyObject *args
     return PyUnicode_FromString(model_input_capabilities());
 }
 
+static char smelib_GetContinuumScatteringCapabilities_docstring[] =
+    "Return continuum-scattering source regimes supported by SMElib";
+static PyObject *smelib_GetContinuumScatteringCapabilities(PyObject *self, PyObject *args)
+{
+    return PyUnicode_FromString(GetContinuumScatteringCapabilities(0, NULL));
+}
+
 static char smelib_InputModelEx_docstring[] =
     "Read a model atmosphere with explicit geometry and depth scale";
 static PyObject *smelib_InputModelEx(PyObject *self, PyObject *args,
@@ -2136,6 +2143,7 @@ static PyMethodDef module_methods[] = {
     {"UpdateLineList", smelib_UpdateLineList, METH_VARARGS, smelib_UpdateLineList_docstring},
     {"InputModel", (PyCFunction)(void (*)(void))smelib_InputModel, METH_VARARGS | METH_KEYWORDS, smelib_InputModel_docstring},
     {"GetModelInputCapabilities", smelib_GetModelInputCapabilities, METH_NOARGS, smelib_GetModelInputCapabilities_docstring},
+    {"GetContinuumScatteringCapabilities", smelib_GetContinuumScatteringCapabilities, METH_NOARGS, smelib_GetContinuumScatteringCapabilities_docstring},
     {"InputModelEx", (PyCFunction)(void (*)(void))smelib_InputModelEx, METH_VARARGS | METH_KEYWORDS, smelib_InputModelEx_docstring},
     {"InputDepartureCoefficients", smelib_InputDepartureCoefficients, METH_VARARGS, smelib_InputDepartureCoefficients_docstring},
     {"GetDepartureCoefficients", smelib_GetDepartureCoefficients, METH_VARARGS, smelib_GetDepartureCoefficients_docstring},
