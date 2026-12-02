@@ -11832,7 +11832,7 @@ void OPMTRX(double WAVE, double *XK, double *XC, double *source_line,
   {
     for(ITAU=0; ITAU<NRHOX; ITAU++)
     {
-      double scale=(MOTYPE==0)?COPSTD[ITAU]:1.;
+      double scale=(MOTYPE!=-1 && ModelUsesTau())?COPSTD[ITAU]:1.;
       cont_chi[ITAU]=opcon[ITAU]/scale;
       cont_sigma[ITAU]=ContinuumCoherentScattering(ITAU)/scale;
       cont_kappa[ITAU]=max(0., cont_chi[ITAU]-cont_sigma[ITAU]);
@@ -12074,7 +12074,7 @@ void OPMTRX1(double *XK, double *XC, double *source_line,
   {
     for(ITAU=0; ITAU<NRHOX; ITAU++)
     {
-      double scale=(MOTYPE==0)?COPSTD[ITAU]:1.;
+      double scale=(MOTYPE!=-1 && ModelUsesTau())?COPSTD[ITAU]:1.;
       cont_chi[ITAU]=opcon[ITAU]/scale;
       cont_sigma[ITAU]=ContinuumCoherentScattering(ITAU)/scale;
       cont_kappa[ITAU]=max(0., cont_chi[ITAU]-cont_sigma[ITAU]);
