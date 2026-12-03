@@ -140,6 +140,10 @@ class SME_DLL:
         """Set scattering source mode: 0=Planck, 1=continuum-only J, 2=line-inclusive J."""
         _smelib.SetContinuumScatteringSourceMode(int(mode))
 
+    def GetContinuumScatteringCapabilities(self):
+        """Return continuum-scattering source regimes supported by SMElib."""
+        return _smelib.GetContinuumScatteringCapabilities()
+
     def ScatteringFeautrierGreyTest(self, epsilon, tau_max, ndepth=128):
         """Return the surface (J/B, S/B) for the mode-2 grey diagnostic."""
         return _smelib.ScatteringFeautrierGreyTest(float(epsilon), float(tau_max), int(ndepth))
@@ -542,6 +546,12 @@ class SME_DLL:
             Total source function
         csf : array
             Continuum source function
+
+        Notes
+        -----
+        The line data are prepared by ``Transf`` or ``ALMAXRange``. Before that,
+        or after one of their inputs changed, ``lop`` and ``tsf`` are NaN; run
+        one of the two to get them. The continuum outputs do not need this.
         """
         lop, cop, scr, tsf, csf = _smelib.GetLineOpacity(wave)
         return lop, cop, scr, tsf, csf

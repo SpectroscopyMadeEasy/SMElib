@@ -1,6 +1,83 @@
 # Changelog
 
-## Unreleased
+## [v6.13.25] - 2026-12-02
+
+**Results change for Nb:** the first ionization energy of Nb was wrong, and
+abundances derived from Nb I lines rise by roughly 0.1-0.15 dex for
+4500-6500 K.
+
+New features are continuum scattering mode 2 with NLTE departure coefficients,
+spherical transfer on a reference optical-depth scale, and `UpdateLineList32`.
+Compared with v6.13.24, results also change for the central depths of hydrogen
+lines, the contribution functions of grazing rays in spherical models, and lines
+whose van der Waals parameter changes its form in `UpdateLineList`. Some calls
+that used to succeed with wrong or out-of-date input now return an error.
+
+### Added
+- Continuum scattering mode 2 now works with NLTE departure coefficients. If a
+  loaded coefficient or the thermal source at some depth is not usable, the call
+  returns an error naming the wavelength and depth. The new
+  `GetContinuumScatteringCapabilities` export reports `LTE,NLTE`.
+- Spherical transfer on a reference optical-depth scale (SPH+TAU), through the
+  new `InputModelEx` interface; `GetModelInputCapabilities` lists the supported
+  geometry and depth-scale combinations. `InputModel` keeps its meaning (`SPH`
+  means SPH/RHOX), and the new mode is used only when requested. Spherical
+  contribution functions are accumulated in a temporary ray-depth array and
+  folded into the physical layers. For rays that turn inside the atmosphere
+  (grazing rays) this changes the contribution functions: the old code
+  returned nonzero values for layers below the turning point, the new code
+  returns zero there and puts the same total on the layers above it. Core
+  rays are unchanged to round-off, and spectra and continua are bitwise
+  identical.
+  `InputModel` now returns an error for a spherical model with non-finite
+  values, a depth scale that is not strictly increasing, or heights that are
+  not strictly decreasing, and for an unknown model type; these were accepted
+  before.
+  See `docs/spherical_tau.md`.
+- `UpdateLineList32`, which is `UpdateLineList` with a 32-bit number of lines
+  and 32-bit line indices. `UpdateLineList` takes them as 16-bit integers, so
+  it can only reach line indices 0-32767, at most 32767 lines at a time. It is
+  unchanged for existing callers. The corresponding PySME change makes PySME
+  call `UpdateLineList32`.
+
+### Fixed
+- `CentralDepth` gave wrong depths for hydrogen lines: the line opacity was
+  not set in the hydrogen branch. The result depended on the build (0 in a
+  standalone build; for H beta in a 4500 K giant 0.92 instead of 0.63 through
+  PySME). Spectra and the depths of other lines are unchanged.
+- With a non-default hydrogen option, the hydrogen continuum opacity is no
+  longer counted twice in a narrow interval (0.01-0.065 A) at each series limit
+  n = 1-8. Default spectra are unchanged.
+- The first ionization energy of Nb is 6.759 eV (NIST: 6.75885 eV); it was
+  6.879 eV. At 5000 K the Nb I partition function changes by about 2 % and
+  Nb II/Nb I by a factor of 1.3. For a given Nb I line strength the abundance
+  rises by roughly 0.1-0.15 dex for 4500-6500 K; Nb II lines are barely
+  affected.
+- Line data are prepared only by `Transf` and `ALMAXRange`. Before that, or
+  after one of their inputs changed (line list, model, abundances, ionization,
+  departure coefficients, or a changed line-broadening or hydrogen-line
+  setting), `CentralDepth`, `Contribution_functions` and
+  `Transf(keep_lineop=1)` now return an error instead of succeeding with the
+  lines missing or out of date. `GetLineOpacity` still returns the continuum,
+  with NaN for the line opacity and the total source function. A new
+  wavelength range or `Opacity` call keeps the preparation. Spectra computed in
+  the normal order are unchanged.
+- `UpdateLineList` now updates the form of the van der Waals parameter along
+  with its value. A line whose `gamvw` changed between a packed ABO value
+  (> 10) and a log damping constant or 0 kept the old form: a new ABO value was
+  used as a damping constant, which removed the line from the spectrum, and a
+  line that had an ABO value lost its van der Waals broadening. `InputLineList`
+  and updates that keep the form give the same results as before.
+- `UpdateLineList` and `UpdateLineList32` check all replacements before they
+  change any line. A rejected update leaves the line list and the prepared line
+  data as they were; it used to keep the replacements made before the bad one.
+- `UpdateLineList` and `UpdateLineList32` now return an error if the central
+  wavelengths would not be in ascending order after the update, as
+  `InputLineList` does. They used to accept this, and the adaptive wavelength
+  grid could then drop other lines from the spectrum without a message.
+  Behaviour change: a calculation on a fixed wavelength grid, which did not
+  depend on the order, now gets the error too. Load such a list again, sorted,
+  with `InputLineList`.
 
 ## [v6.13.24] - 2026-11-28
 
@@ -39,13 +116,10 @@ new option is off by default.
 ### Added
 - `SetHydrogenTB09(mode, dlo, dhi, path)` and `GetHydrogenTB09Mode()`:
   optional blending of the Balmer profiles H10-H22 from Stehle & Hutcheon
-  (1999) with those of Tremblay & Bergeron (2009, ApJ 696, 1755), which
-  include the non-ideal (Hummer & Mihalas critical field) cut of the proton
-  microfield and are computed 0.5-1.5 dex beyond Stehle's last density (the
-  Inglis-Teller limit). The TB09 weight rises as 3t^2 - 2t^3 from `dlo` dex
+  (1999) with those of Tremblay & Bergeron (2009, ApJ 696, 1755) at high
+  densities. The TB09 weight rises as 3t^2 - 2t^3 from `dlo` dex
   below each line's last tabulated Stehle density to `dhi` dex below it
-  (defaults 2.0 and 1.5, the values that fitted H10-H22 in metal-poor dwarfs
-  and DESI turnoff stars best). The TB09 table is read as distributed with
+  (defaults 2.0 and 1.5). The TB09 table is read as distributed with
   SYNSPEC (`data/tremblay.dat`, unchanged); it is not distributed with
   SMElib: download it with the TLUSTY 208 / SYNSPEC 54 package
   (https://www.as.arizona.edu/~hubeny/tlusty208-package/tl208-s54.tar.gz,
@@ -53,8 +127,7 @@ new option is off by default.
   (https://warwick.ac.uk/fac/sci/physics/research/astro/people/tremblay/modelgrids/),
   cite Tremblay & Bergeron (2009), and pass its path (default
   `<data directory>/tremblay.dat`). A missing table, a file in another
-  format or an invalid window is returned as an error. Meant to be used with the
-  charged-perturber occupation probability (`SetHydrogenOccupation`).
+  format or an invalid window is returned as an error.
 - External hlinop: the blending (`HLINOP_SET_TB09`), which reads
   `tremblay.dat` directly, and its tests (submodule update).
 
@@ -67,9 +140,8 @@ without Stehle tables (Brackett, Balmer n_up > 30) change much more (the
 equivalent width of Br11 halves; the earlier profiles of these lines had
 areas of 1.7-2.1). `SetHydrogenProfileMode(0)` restores the earlier profiles.
 The line-range fix for hydrogen lines changes default spectra by at most
-7e-4 in normalized flux in the tests. Two new options are off by default and
-leave default results unchanged: occupation probabilities of H I levels
-(`SetHydrogenOccupation`) and the wavelength medium (`SetWavelengthMedium`).
+7e-4 in normalized flux in the tests. New options are off by default and leave default results
+unchanged, among them the wavelength medium (`SetWavelengthMedium`).
 The hydrogen-line code is now the git submodule `external/hlinop`: clone with
 `--recursive` or run `git submodule update --init`.
 
@@ -120,33 +192,19 @@ The hydrogen-line code is now the git submodule `external/hlinop`: clone with
 ### Added
 - `SetHydrogenProfileMode(mode)` and `GetHydrogenProfileMode()`: 1 = convolved
   hydrogen line profiles (default), 0 = the earlier profiles.
-- Occupation probabilities of H I levels (Hummer & Mihalas 1988, charged
-  perturbers as in Hubeny, Hummer & Lanz 1994), off by default:
-  `SetHydrogenOccupation(mode, neutral_scale)` and
-  `GetHydrogenOccupationMode()`. With mode 1, hydrogen line opacities are
-  multiplied by w(n_up) U/Z (populations with w), tabulated profiles are cut
-  at the series limit, and the dissolved-level (pseudo-continuum) absorption
-  below the bound-free edges of n = 1-8 is added to Kurucz's HOP, in LTE as
-  HOP and at HOP's edges, so that nothing is counted twice. `neutral_scale`
-  scales the Hummer & Mihalas neutral-perturber term (0 = off, the default).
-  The physics is in external/hlinop (hbop.f: HBOP_LEVELS, HBOP_BF_DISSOLVED).
-  Checked against the analysis code of the hydrogen-line study (HD 84937,
-  3660.8-3680 A): with that code's profiles above each line's last tabulated
-  Stehle density, the R, N and I spectra are reproduced to a median of 1e-4
-  to 3e-4 in normalized flux.
 - `SetWavelengthMedium("air"|"vac")` and `GetWavelengthMedium()`: the medium
   of the wavelengths given to SMElib (air above 2000 A as VALD, or vacuum).
   When it is set, the continuous opacities take wavelengths in that medium
   (bound-free edges, e.g. the Balmer edge, at their true positions; with air
   wavelengths they were 1 A too red at the Balmer limit and about 2 A at the
-  Paschen limit), and so do the series limits, cuts and dissolved levels of
-  the hydrogen-line code (HLINOP_SET_MEDIUM). If it is not called, the
+  Paschen limit), and so does the
+  hydrogen-line code (HLINOP_SET_MEDIUM). If it is not called, the
   earlier behaviour is kept (continuum as vacuum, hydrogen lines as air
   above 2000 A). The same lines and grid in air and in vacuum give the same
   spectrum to 1.4e-4 in normalized flux.
 - Tests: `test/test_hydrogen_lines.py` (both profile modes, HLINOP fallback
   warnings, no Fortran table messages on stdout),
-  `test/test_hydrogen_line_range.py`, `test/test_hydrogen_occupation.py`,
+  `test/test_hydrogen_line_range.py`,
   `test/test_wavelength_medium.py`.
 
 ### Maintenance

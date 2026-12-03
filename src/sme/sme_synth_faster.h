@@ -71,7 +71,11 @@ extern "C" const char *SME_DLL InputLinePrecomputedInfo(int n, void *arg[]); /* 
 extern "C" const char *SME_DLL InputLineList(int n, void *arg[]);     /* Read in line list */
 extern "C" const char *SME_DLL OutputLineList(int n, void *arg[]);    /* Return line list */
 extern "C" const char *SME_DLL UpdateLineList(int n, void *arg[]);    /* Change line list parameters */
+extern "C" const char *SME_DLL UpdateLineList32(int n, void *arg[]);  /* Same, 32-bit line indices */
 extern "C" const char *SME_DLL InputModel(int n, void *arg[]);        /* Read in model atmosphere */
+extern "C" const char *SME_DLL InputModelEx(int n, void *arg[]);      /* Read geometry/depth model atmosphere */
+extern "C" const char *SME_DLL GetModelInputCapabilities(int n, void *arg[]); /* Supported geometry/depth pairs */
+extern "C" const char *SME_DLL GetContinuumScatteringCapabilities(int n, void *arg[]); /* Supported mode-2 source regimes */
 extern "C" const char *SME_DLL InputDepartureCoefficients(int n, void *arg[]);
 extern "C" const char *SME_DLL GetDepartureCoefficients(int n, void *arg[]);   /* Get NLTE b's for specific line */
 extern "C" const char *SME_DLL GetNLTEflags(int n, void *arg[]);               /* Get line list NLTE flags */
